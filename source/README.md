@@ -50,3 +50,22 @@ Render에서 **Static Site**를 만들고 배포할 Git 저장소를 연결합�
 키가 없으면 카카오맵 검색 링크를 열 수 있습니다. 키가 있으면 앱에서 검색 결과를 보고, 사용자가 내 주변 검색을 선택할 때만 대략적인 위치를 카카오에 전달합니다.
 
 [카카오맵 사용 설정](https://developers.kakao.com/docs/ko/kakaomap/common) · [지도 Web SDK](https://apis.map.kakao.com/web/documentation/)
+
+## 실제 AI 대화
+
+기존 Static Site는 계속 사용하고, 같은 저장소로 Render **Web Service** 한 개를 추가합니다.
+
+| Web Service 항목 | 값 |
+|---|---|
+| Root Directory | `source` |
+| Build Command | `npm ci --include=dev` |
+| Start Command | `npm run start:ai` |
+| Health Check Path | `/health` |
+
+Web Service 환경 변수에 개인 `OPENAI_API_KEY`, 웹 검색을 지원하는 `OPENAI_MODEL`(예: `gpt-5.4-mini`), Static Site의 정확한 주소인 `DALBUKI_WEB_ORIGIN`, 별도로 생성한 32자 이상의 무작위 `DALBUKI_ACCESS_KEY`를 입력합니다. Static Site에는 Web Service 주소만 `NEXT_PUBLIC_DALBUKI_AI_URL`로 추가하고 다시 배포합니다.
+
+앱에서 **달북이 설정 및 도구 → AI 대화 연결**을 열고 `DALBUKI_ACCESS_KEY` 값을 입력합니다. 서버의 OpenAI API 키를 이 화면에 입력하지 않습니다. AI 연결 키는 브라우저 메모리에만 남아 화면을 새로 열 때 다시 입력해야 합니다.
+
+AI를 연결하면 질문과 최근 대화 최대 3회가 OpenAI에 전달됩니다. 서버는 한국 날짜 기준 하루 최대 20회와 동시 요청 한 건을 적용합니다. 이 카운터는 메모리에 있어 Web Service를 재시작하면 초기화됩니다. OpenAI API와 웹 검색 사용료는 Render 요금과 별도입니다.
+
+[OpenAI 시작 가이드](https://developers.openai.com/api/docs/quickstart) · [웹 검색과 출처](https://developers.openai.com/api/docs/guides/tools-web-search)

@@ -1,23 +1,63 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createBackup, readBackup } from '../lib/backup';
 import {
-  activities, defaultCompanionName, emptyJournal, firstMeeting, growth, lessons, maximumCompanionNameLength, profile, reply,
-  type Activity, type Entry, type Journal, type Lesson,
+  activities, defaultCompanionName, emptyJournal, firstMeeting, growth, lessons, maximumCompanionNameLength, profile, reply, validCitation,
+  type Activity, type Citation, type Entry, type Journal, type Lesson,
 } from '../lib/companion';
 import { journalTransaction } from '../lib/storage';
 import { calculationAnswer, exchangeAnswer, parseConversion, todayAnswer, weatherAnswer, weatherLocation } from '../lib/quick-answers';
 import Calendar from './calendar';
 import PlaceSearch from './place-search';
+import Turtle from './turtle';
 
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
+const aiService = process.env.NEXT_PUBLIC_DALBUKI_AI_URL?.replace(/\/$/, '');
+
+function CitedAnswer({ answer, citations = [] }: { answer: string; citations?: Citation[] }) {
+  let cursor = 0;
+  return <p>{[...citations].sort((a, b) => (a.at ?? answer.length) - (b.at ?? answer.length)).map((source, index) => {
+    const end = Math.min(source.at ?? answer.length, answer.length);
+    const text = answer.slice(cursor, end);
+    cursor = end;
+    return <span key={index}>{text}{' '}
+      <a className="underline text-sm" href={source.url} target="_blank" rel="noreferrer">[{source.title}]</a>
+    </span>;
+  })}{answer.slice(cursor)}</p>;
+}
+
+function conversationParts(entry: Entry) {
+  const [sent, ...response] = entry.text.split('\n');
+  return { question: sent.replace(/^나: /, ''), answer: response.join('\n').replace(/^[^:\n]+: /, '') };
+}
+
+async function askAI(key: string, message: string, entries: Entry[], preference: string) {
+  const history = entries.filter(entry => entry.kind === 'chat').slice(-3).flatMap(entry => {
+    const { question, answer } = conversationParts(entry);
+    return [{ role: 'user', content: question.slice(0, 900) }, { role: 'assistant', content: answer.slice(0, 900) }];
+  });
+  const response = await fetch(aiService + '/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+    body: JSON.stringify({ message, history, preference }),
+    signal: AbortSignal.timeout(85_000),
+  });
+  const result = await response.json();
+  if (!response.ok || typeof result.text !== 'string' || !Array.isArray(result.citations)) {
+    throw new Error(typeof result.error === 'string' ? result.error : 'AI 응답을 가져오지 못했어요. 다시 시도해 주세요.');
+  }
+  return { text: result.text as string, citations: (result.citations as unknown[]).filter(validCitation).slice(0, 8) };
+}
 
 export default function Home() {
   const [journal, setJournal] = useState<Journal>();
   const [message, setMessage] = useState('');
   const [weatherPrompt, setWeatherPrompt] = useState(false);
   const [weather, setWeather] = useState('');
+  const [reaction, setReaction] = useState<{ kind: 'wave' | 'talk' }>();
+  const [aiKey, setAiKey] = useState('');
+  const [aiKeyDraft, setAiKeyDraft] = useState('');
   const [now, setNow] = useState(0);
   const [nameDraft, setNameDraft] = useState<string>();
   const [lesson, setLesson] = useState<Lesson>('간결하게');
@@ -28,6 +68,12 @@ export default function Home() {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
+  const conversation = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const panel = conversation.current;
+    if (panel) panel.scrollTop = panel.scrollHeight;
+  }, [journal, weatherPrompt, weather]);
 
   useEffect(() => {
     let active = true;
@@ -99,6 +145,7 @@ export default function Home() {
     }
     void perform(async () => {
       let answer: string | undefined;
+      let citations: Citation[] | undefined;
       const conversion = parseConversion(text) ??
         (/^(?:오늘\s*)?(?:달러|엔화?|유로|위안화?|파운드|[A-Za-z]{3})\s*환율[?\s]*$/i.test(text)
           ? parseConversion('1 ' + text.replace(/오늘\s*|\s*환율[?\s]*$/g, '') + ' 원') : undefined);
@@ -119,9 +166,22 @@ export default function Home() {
         if (!answer && /환율|환전|환산/.test(text)) answer = '예를 들어 “100달러를 원으로”라고 적어 주세요.';
         if (!answer && /날씨/.test(text)) answer = '현재는 오늘 날씨를 확인할 수 있어요. “오늘 날씨”라고 물어봐 주세요.';
       }
+      if (!answer && aiService && aiKey) {
+        try {
+          const result = await askAI(aiKey, text, entries, current.personality);
+          answer = result.text;
+          citations = result.citations;
+        } catch (reason) {
+          const detail = reason instanceof Error && !(reason instanceof TypeError) && reason.name !== 'TimeoutError'
+            ? reason.message : 'AI 서버에 연결하지 못했어요. 잠시 후 다시 보내 주세요.';
+          throw new Error(detail);
+        }
+      }
       await save((previous, saved) => add(previous, {
         kind: 'chat', text: `나: ${text}\n${companionName}: ${answer ?? reply(profile(saved, now).personality)}`,
-      }), '대화를 저장했습니다.');
+        citations,
+      }), '');
+      setReaction({ kind: 'talk' });
       setMessage('');
     });
   }
@@ -146,7 +206,7 @@ export default function Home() {
       })));
       setNow(met);
       setPendingRestore(undefined);
-      setStatus(`${companionName}: 만나서 반가워요! 우리 천천히 친해져요.`);
+      setReaction({ kind: 'wave' });
     });
   }
 
@@ -215,146 +275,189 @@ export default function Home() {
   return (
     <main>
       <header className="hero">
-        <div className="avatar" aria-hidden="true" style={{ fontSize: age.size }}>🐢</div>
+        <Turtle size={age.size} reaction={reaction} />
         <div>
           <h1 className="break-all">{companionName}</h1>
-          <p>대화하고 함께 일하며 성장하는 나의 거북이 비서</p>
-          {metAt !== undefined && <p>{age.stage} · 함께한 지 {age.days === 0 ? '첫날' : age.days + '일'}</p>}
-          {nameDraft === undefined &&
-            <button type="button" className="secondary mt-2" disabled={disabled}
-              onClick={() => setNameDraft(companionName)}>이름 바꾸기</button>}
+          <p>{metAt === undefined ? age.stage : `${age.stage} · ${age.days === 0 ? '함께한 첫날' : '함께한 지 ' + age.days + '일'}`}</p>
         </div>
       </header>
-      {journal && metAt === undefined && (
-        <section className="card" aria-label="첫 만남">
-          <h2>어린 거북과 첫 만남</h2>
-          <p>“안녕하세요! 저는 {companionName}예요. 우리 천천히 친해져요.”</p>
-          <button type="button" className="mt-2" disabled={disabled} onClick={meet}>처음 인사하기</button>
-        </section>
-      )}
-      {nameDraft !== undefined && (
-        <form className="card" onSubmit={rename}>
-          <label htmlFor="companion-name">거북이 이름</label>
-          <div className="row wrap">
-            <input id="companion-name" required maxLength={maximumCompanionNameLength} value={nameDraft}
-              onChange={event => setNameDraft(event.target.value)} />
-            <button disabled={disabled || !nameDraft.trim()}>이름 저장</button>
-            <button type="button" className="secondary" onClick={() => setNameDraft(undefined)}>취소</button>
+      <section className="card chat-room" aria-label="달북이와 대화">
+        <div className="conversation" ref={conversation} aria-live="polite">
+          <div className="chat-bubble companion">
+            <p>{metAt === undefined
+              ? `안녕하세요! 저는 ${companionName}예요. 우리 천천히 친해져요.`
+              : '오늘은 무슨 이야기를 할까요?'}</p>
+            {journal && metAt === undefined &&
+              <button type="button" className="mt-2" disabled={disabled} onClick={meet}>처음 인사하기</button>}
           </div>
-        </form>
-      )}
-      <section className="card" aria-label="거북이 상태">
-        <h2>현재 상태 <span>{busy ? '처리 중' : journal ? '대기' : '불러오는 중'}</span></h2>
-        <dl className="profile">
-          <div><dt>말투</dt><dd>{current.personality}</dd></div>
-          <div><dt>취미</dt><dd>{current.hobby}</dd></div>
-          <div><dt>직업</dt><dd>{current.job}</dd></div>
-        </dl>
-        {(current.lessonReason || current.activityReason) && (
-          <p className="hint">변화 이유 {[current.lessonReason, current.activityReason].filter(Boolean).join(' · ')}</p>
-        )}
-      </section>
-      <div className="columns">
-        <section className="card">
-          <h2>대화 <span>모의 응답</span></h2>
           <ol className="chat" aria-label="최근 대화">
-            {entries.filter(entry => entry.kind === 'chat').slice(-8)
-              .map(entry => <li key={entry.id}>{entry.text}</li>)}
+            {entries.filter(entry => entry.kind === 'chat').slice(-8).map(entry => {
+              const { question, answer } = conversationParts(entry);
+              return <li key={entry.id} className="chat-turn">
+                <p className="chat-bubble user">{question}</p>
+                {answer && <div className="chat-bubble companion"><CitedAnswer answer={answer} citations={entry.citations} /></div>}
+              </li>;
+            })}
           </ol>
-          <form onSubmit={send}>
-            <label htmlFor="message">거북이에게 할 말</label>
-            <div className="row">
-              <input id="message" value={message} maxLength={1000}
-                onChange={event => setMessage(event.target.value)} />
-              <button disabled={activityDisabled || !message.trim()}>보내기</button>
-            </div>
-          </form>
-          {weatherPrompt && <div className="restore">
-            <p>오늘 날씨를 알아보려면 현재 위치가 필요해요. 대략적인 위치를 Open-Meteo에 보내도 될까요?</p>
-            <div className="row wrap">
+          {weatherPrompt && <div className="chat-bubble companion">
+            <p>오늘 날씨를 확인하려면 대략적인 위치를 Open-Meteo에 보내도 될까요?</p>
+            <div className="row wrap mt-2">
               <button disabled={busy} onClick={lookUpWeather}>위치 사용 허용</button>
               <button className="secondary" onClick={() => {
                 setWeatherPrompt(false);
-                setWeather('괜찮아요. 위치 공유 없이 쓰는 날씨 앱에서 지역을 직접 찾아보세요.');
+                setWeather('괜찮아요. 날씨 앱에서 지역을 직접 찾아보세요.');
               }}>건너뛰기</button>
             </div>
           </div>}
-          {weather && <div className="restore" role="status">
+          {weather && <div className="chat-bubble companion">
             <p>{weather}</p>
             {weather.startsWith('오늘 주변') && <a className="underline" href="https://open-meteo.com/">출처 Open-Meteo</a>}
           </div>}
-        </section>
-        <section className="card">
-          <h2>교육과 공동 활동</h2>
-          <form onSubmit={teach}>
-            <label htmlFor="lesson">답변 방식</label>
-            <div className="row">
-              <select id="lesson" value={lesson} onChange={event => setLesson(event.target.value as Lesson)}>
-                {lessons.map(item => <option key={item}>{item}</option>)}
-              </select>
-              <button disabled={activityDisabled}>{editing ? '수정 저장' : '가르치기'}</button>
-              {editing && <button type="button" className="secondary" onClick={() => setEditing(undefined)}>취소</button>}
-            </div>
-          </form>
-          <h3>함께 완료한 모의 업무 기록</h3>
-          <div className="row wrap">
-            {(Object.keys(activities) as Activity[]).map(activity =>
-              <button className="secondary" disabled={activityDisabled} key={activity} onClick={() => complete(activity)}>
-                {activities[activity].label}
-              </button>)}
-          </div>
-          <p className="hint">여러 날에 걸쳐 함께한 활동이 쌓이면 취미와 직업이 생겨요.</p>
-        </section>
-      </div>
-      <section className="card">
-        <h2>성장 기록</h2>
-        {!entries.some(entry => entry.kind !== 'chat') && <p className="hint">교육하거나 모의 업무를 함께하면 기록이 생깁니다.</p>}
-        <ol className="history">
-          {entries.filter(entry => entry.kind !== 'chat').toReversed().map(entry => (
-            <li key={entry.id}>
-              <div><strong>{entry.text}</strong><small>{dateFormat.format(entry.at)}{entry.undone ? ' · 되돌림' : ''}</small></div>
-              <div className="row">
-                {!entry.undone && <button className="secondary" disabled={disabled} onClick={() => {
-                  void perform(() => save(previous => previous.map(item =>
-                    item.id === entry.id ? { ...item, undone: true } : item), '이 변화를 되돌렸습니다.'));
-                }}>되돌리기</button>}
-                {entry.kind === 'lesson' && <>
-                  {!entry.undone && <button className="secondary" disabled={disabled}
-                    onClick={() => { setLesson(entry.value as Lesson); setEditing(entry.id); document.getElementById('lesson')?.focus(); }}>수정</button>}
-                  <button className="secondary" disabled={disabled} onClick={() => {
-                    void perform(async () => {
-                      await save(previous => previous.filter(item => item.id !== entry.id), '교육 기록을 삭제했습니다.');
-                      if (editing === entry.id) setEditing(undefined);
-                    });
-                  }}>삭제</button>
-                </>}
-              </div>
-            </li>
-          ))}
-        </ol>
-      </section>
-      <Calendar />
-      <PlaceSearch />
-      <details className="card">
-        <summary>암호화 백업 및 복원</summary>
-        <label htmlFor="backup-password">백업 암호</label>
-        <input id="backup-password" type="password" autoComplete="off" maxLength={256}
-          value={password} onChange={event => setPassword(event.target.value)} />
-        <p className="hint">8자 이상으로 내보내세요. 복원할 때 같은 암호가 필요합니다.</p>
-        <button disabled={disabled || password.length < 8} onClick={exportBackup}>백업 내보내기</button>
-        <label htmlFor="backup-file">복원할 백업 파일</label>
-        <input id="backup-file" type="file" accept=".turtlebackup" onChange={event => {
-          setFile(event.target.files?.[0]);
-          setPendingRestore(undefined);
-        }} />
-        <button className="secondary" disabled={disabled || !file || !password} onClick={prepareRestore}>백업 확인</button>
-        {pendingRestore && <div className="restore">
-          <p>백업 기록 {pendingRestore.entries.length}개로 현재 기록 전체를 교체합니다.</p>
+        </div>
+        <form className="composer" onSubmit={send}>
+          <label htmlFor="message" className="sr-only">거북이에게 할 말</label>
           <div className="row">
-            <button disabled={disabled} onClick={restore}>교체하고 복원</button>
-            <button className="secondary" onClick={() => setPendingRestore(undefined)}>취소</button>
+            <input id="message" value={message} maxLength={1000} disabled={activityDisabled}
+              placeholder={metAt === undefined ? '첫 인사 후 대화할 수 있어요'
+                : busy ? '답변을 준비하고 있어요' : `${companionName}에게 메시지 보내기`}
+              onChange={event => setMessage(event.target.value)} />
+            <button disabled={activityDisabled || !message.trim()}>보내기</button>
           </div>
-        </div>}
+        </form>
+      </section>
+      <details className="card tools">
+        <summary>달북이 설정 및 도구</summary>
+        <div className="tool-list">
+          {aiService && <details className="card">
+            <summary>AI 대화 연결</summary>
+            <p className="hint">연결하면 AI 질문과 최근 대화 최대 3회가 OpenAI에 전송돼요.</p>
+            {aiKey ? <button type="button" className="secondary" disabled={busy}
+              onClick={() => setAiKey('')}>AI 연결 종료</button>
+              : <form onSubmit={event => {
+                event.preventDefault();
+                const key = aiKeyDraft.trim();
+                void perform(async () => {
+                  const response = await fetch(aiService + '/connect', {
+                    method: 'POST', headers: { Authorization: 'Bearer ' + key },
+                    signal: AbortSignal.timeout(85_000),
+                  }).catch(() => undefined);
+                  if (!response?.ok) throw new Error(response?.status === 401
+                    ? 'AI 연결 키를 확인해 주세요.' : 'AI 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.');
+                  setAiKey(key);
+                  setAiKeyDraft('');
+                  setStatus('이 화면에서 AI 대화를 사용할 수 있어요.');
+                });
+              }}>
+                <label htmlFor="ai-access">달북이 AI 연결 키</label>
+                <div className="row">
+                  <input id="ai-access" type="password" autoComplete="off" value={aiKeyDraft}
+                    onChange={event => setAiKeyDraft(event.target.value)} />
+                  <button disabled={busy || aiKeyDraft.trim().length < 32}>연결</button>
+                </div>
+              </form>}
+          </details>}
+            <details className="card">
+              <summary>달북이 설정과 성장</summary>
+            <div className="mt-3">
+            {nameDraft === undefined &&
+              <button type="button" className="secondary" disabled={disabled}
+                onClick={() => setNameDraft(companionName)}>이름 바꾸기</button>}
+            {nameDraft !== undefined && (
+                <form className="card" onSubmit={rename}>
+                  <label htmlFor="companion-name">거북이 이름</label>
+                  <div className="row wrap">
+                    <input id="companion-name" required maxLength={maximumCompanionNameLength} value={nameDraft}
+                      onChange={event => setNameDraft(event.target.value)} />
+                    <button disabled={disabled || !nameDraft.trim()}>이름 저장</button>
+                    <button type="button" className="secondary" onClick={() => setNameDraft(undefined)}>취소</button>
+                  </div>
+                </form>
+              )}
+              <section className="card" aria-label="거북이 상태">
+                <h2>현재 상태 <span>{busy ? '처리 중' : journal ? '대기' : '불러오는 중'}</span></h2>
+                <dl className="profile">
+                  <div><dt>말투</dt><dd>{current.personality}</dd></div>
+                  <div><dt>취미</dt><dd>{current.hobby}</dd></div>
+                  <div><dt>직업</dt><dd>{current.job}</dd></div>
+                </dl>
+                {(current.lessonReason || current.activityReason) && (
+                  <p className="hint">변화 이유 {[current.lessonReason, current.activityReason].filter(Boolean).join(' · ')}</p>
+                )}
+              </section>
+              <section className="card">
+                <h2>교육과 공동 활동</h2>
+                <form onSubmit={teach}>
+                  <label htmlFor="lesson">답변 방식</label>
+                  <div className="row">
+                    <select id="lesson" value={lesson} onChange={event => setLesson(event.target.value as Lesson)}>
+                      {lessons.map(item => <option key={item}>{item}</option>)}
+                    </select>
+                    <button disabled={activityDisabled}>{editing ? '수정 저장' : '가르치기'}</button>
+                    {editing && <button type="button" className="secondary" onClick={() => setEditing(undefined)}>취소</button>}
+                  </div>
+                </form>
+                <h3>함께 완료한 모의 업무 기록</h3>
+                <div className="row wrap">
+                  {(Object.keys(activities) as Activity[]).map(activity =>
+                    <button className="secondary" disabled={activityDisabled} key={activity} onClick={() => complete(activity)}>
+                      {activities[activity].label}
+                    </button>)}
+                </div>
+                <p className="hint">여러 날에 걸쳐 함께한 활동이 쌓이면 취미와 직업이 생겨요.</p>
+              </section>
+              <section className="card">
+                <h2>성장 기록</h2>
+                {!entries.some(entry => entry.kind !== 'chat') && <p className="hint">교육하거나 모의 업무를 함께하면 기록이 생깁니다.</p>}
+                <ol className="history">
+                  {entries.filter(entry => entry.kind !== 'chat').toReversed().map(entry => (
+                    <li key={entry.id}>
+                      <div><strong>{entry.text}</strong><small>{dateFormat.format(entry.at)}{entry.undone ? ' · 되돌림' : ''}</small></div>
+                      <div className="row">
+                        {!entry.undone && <button className="secondary" disabled={disabled} onClick={() => {
+                          void perform(() => save(previous => previous.map(item =>
+                            item.id === entry.id ? { ...item, undone: true } : item), '이 변화를 되돌렸습니다.'));
+                        }}>되돌리기</button>}
+                        {entry.kind === 'lesson' && <>
+                          {!entry.undone && <button className="secondary" disabled={disabled}
+                            onClick={() => { setLesson(entry.value as Lesson); setEditing(entry.id); document.getElementById('lesson')?.focus(); }}>수정</button>}
+                          <button className="secondary" disabled={disabled} onClick={() => {
+                            void perform(async () => {
+                              await save(previous => previous.filter(item => item.id !== entry.id), '교육 기록을 삭제했습니다.');
+                              if (editing === entry.id) setEditing(undefined);
+                            });
+                          }}>삭제</button>
+                        </>}
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+          </div>
+          </details>
+          <Calendar />
+          <PlaceSearch />
+          <details className="card">
+            <summary>암호화 백업 및 복원</summary>
+            <label htmlFor="backup-password">백업 암호</label>
+            <input id="backup-password" type="password" autoComplete="off" maxLength={256}
+              value={password} onChange={event => setPassword(event.target.value)} />
+            <p className="hint">8자 이상으로 내보내세요. 복원할 때 같은 암호가 필요합니다.</p>
+            <button disabled={disabled || password.length < 8} onClick={exportBackup}>백업 내보내기</button>
+            <label htmlFor="backup-file">복원할 백업 파일</label>
+            <input id="backup-file" type="file" accept=".turtlebackup" onChange={event => {
+              setFile(event.target.files?.[0]);
+              setPendingRestore(undefined);
+            }} />
+            <button className="secondary" disabled={disabled || !file || !password} onClick={prepareRestore}>백업 확인</button>
+            {pendingRestore && <div className="restore">
+              <p>백업 기록 {pendingRestore.entries.length}개로 현재 기록 전체를 교체합니다.</p>
+              <div className="row">
+                <button disabled={disabled} onClick={restore}>교체하고 복원</button>
+                <button className="secondary" onClick={() => setPendingRestore(undefined)}>취소</button>
+              </div>
+            </div>}
+          </details>
+        </div>
       </details>
       <div className="feedback" aria-live="polite">
         {status && <p role="status">{status}</p>}

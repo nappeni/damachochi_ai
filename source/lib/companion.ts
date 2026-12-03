@@ -9,6 +9,14 @@ export const activities = {
 } as const;
 
 export type Activity = keyof typeof activities;
+export type Citation = { url: string; title: string; at?: number };
+export function validCitation(value: unknown): value is Citation {
+  if (!value || typeof value !== 'object') return false;
+  const { url, title, at } = value as Citation;
+  return typeof url === 'string' && /^https:\/\//i.test(url) && url.length <= 2000 &&
+    typeof title === 'string' && title.trim().length > 0 && title.length <= 240 &&
+    (at === undefined || (Number.isInteger(at) && at >= 0 && at <= 1400));
+}
 export type Entry = {
   id: string;
   at: number;
@@ -16,6 +24,7 @@ export type Entry = {
   text: string;
   value?: Lesson | Activity;
   undone?: boolean;
+  citations?: Citation[];
 };
 export const defaultCompanionName = '달북이';
 export const maximumCompanionNameLength = 24;
@@ -93,6 +102,8 @@ export function validateJournal(value: unknown): Journal {
     if (!entry || typeof entry.id !== 'string' || ids.has(entry.id) ||
         !Number.isFinite(entry.at) || Math.abs(entry.at) > 8.64e15 ||
         typeof entry.text !== 'string' || entry.text.length > 2500 ||
+        (entry.citations !== undefined && (!Array.isArray(entry.citations) ||
+          entry.citations.length > 8 || !entry.citations.every(validCitation))) ||
         (entry.undone !== undefined && typeof entry.undone !== 'boolean')) {
       throw new Error('백업 기록이 손상되었습니다.');
     }
