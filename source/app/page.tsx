@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { createBackup, readBackup } from '../lib/backup';
 import { activities, lessons, profile, reply, type Activity, type Entry, type Journal, type Lesson } from '../lib/companion';
 import { journalTransaction } from '../lib/storage';
+import Calendar from './calendar';
 
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -208,6 +209,7 @@ export default function Home() {
           ))}
         </ol>
       </section>
+      <Calendar />
       <details className="card">
         <summary>암호화 백업 및 복원</summary>
         <label htmlFor="backup-password">백업 암호</label>

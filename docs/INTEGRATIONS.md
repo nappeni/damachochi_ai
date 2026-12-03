@@ -5,7 +5,7 @@
 OpenAI API: 범용 대화, 업무 계획, 문서, 웹 검색 대체, 이미지/STT 후보. ChatGPT 구독과 API 과금은 별개.
 Perplexity API: 일반/심층 조사, 출처 URL 저장. API 미등록/인증 오류/크레딧 부족/호출 제한/장애 시 사용자 허용 및 비용 한도 내 OpenAI 웹 검색으로 전환. 잔액 조회 미지원 시 오류 응답 사용. 둘 다 실패하면 기존 자료 분석 또는 수동 조사 안내. 검색 없이 최신 정보를 조사했다고 주장하지 않는다.
 ## 외부 계정
-- Google Calendar: 일정 조회, 중복 확인, 등록/수정/삭제 승인.
+- Google Calendar: Google Identity Services 웹 OAuth로 앱이 만든 전용 캘린더 범위(`calendar.app.created`)에 동의한다. 첫 연동은 전용 캘린더 생성·연결, 주간·월간 조회, 확인 후 등록을 제공한다. 수정·삭제는 후속 범위다.
 - Google Docs: 문서 생성, 읽기, 수정. Drive: 파일 선택/검색/저장, 암호화 백업. 최소 OAuth scope 및 공개 앱 검증 확인.
 - Figma: REST 읽기/분석 우선. 쓰기는 Plugin API 또는 지원 MCP 등 별도 검증. 일반 REST로 자유로운 디자인 편집을 가정하지 않는다.
 - Instagram: 공식 API, 지원되는 프로페셔널 계정, 권한 검수 확인. 계정별 콘텐츠 스타일, 미리보기 및 승인, 게시 결과 ID 확인. 이미지 전달 방식 검증. 예약은 후속 단계.
