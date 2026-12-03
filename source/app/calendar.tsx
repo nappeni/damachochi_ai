@@ -1,6 +1,5 @@
 'use client';
 
-import Script from 'next/script';
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   CalendarError, calendarName, calendarPath, calendarRequest, calendarScope, calendarZone, dateRange,
@@ -19,8 +18,7 @@ const oauth = () => (window as Window & { google?: { accounts: { oauth2: OAuthCl
 type Draft = { id: string; summary: string; start: string; end: string };
 type Session = { token: string; expiresAt: number };
 
-export default function Calendar() {
-  const [ready, setReady] = useState(false);
+export default function Calendar({ googleReady, googleLoadError }: { googleReady: boolean; googleLoadError: boolean }) {
   const [session, setSession] = useState<Session>();
   const [calendar, setCalendar] = useState<GoogleCalendar>();
   const [events, setEvents] = useState<GoogleEvent[]>([]);
@@ -211,10 +209,9 @@ export default function Calendar() {
   return (
     <section className="card" aria-label="Google 캘린더">
       <h2>Google 캘린더</h2>
-      {clientId && <Script src="https://accounts.google.com/gsi/client" strategy="afterInteractive"
-        onReady={() => setReady(true)} onError={() => setError('Google 연결 모듈을 불러오지 못했습니다.')} />}
+      {clientId && googleLoadError && <p role="alert">Google 연결 모듈을 불러오지 못했습니다.</p>}
       {!clientId && <p className="hint">Google 연결 설정 후 전용 캘린더를 사용할 수 있습니다.</p>}
-      {clientId && !session && <button disabled={!ready || busy} onClick={connect}>Google 계정 연결</button>}
+      {clientId && !session && <button disabled={!googleReady || busy} onClick={connect}>Google 계정 연결</button>}
       {session && <>
         <div className="row wrap">
           <strong>{calendar?.summary ?? '전용 캘린더 설정'}</strong>

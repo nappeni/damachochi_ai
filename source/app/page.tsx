@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import Script from 'next/script';
 import { createBackup, readBackup } from '../lib/backup';
 import {
   activities, defaultCompanionName, emptyJournal, firstMeeting, growth, lessons, maximumCompanionNameLength, profile, reply, validCitation,
@@ -11,9 +12,14 @@ import { calculationAnswer, exchangeAnswer, parseConversion, todayAnswer, weathe
 import Calendar from './calendar';
 import PlaceSearch from './place-search';
 import Turtle from './turtle';
+import GoogleSignIn from './google-sign-in';
 
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 const aiService = process.env.NEXT_PUBLIC_DALBUKI_AI_URL?.replace(/\/$/, '');
+const calendarClient = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
+type AiMode = { mode: 'key' } | { mode: 'google'; clientId: string; byok: boolean };
+type AiTurn = { role: 'user' | 'assistant'; content: string };
+class AIAuthenticationError extends Error {}
 
 function CitedAnswer({ answer, citations = [] }: { answer: string; citations?: Citation[] }) {
   let cursor = 0;
@@ -32,18 +38,18 @@ function conversationParts(entry: Entry) {
   return { question: sent.replace(/^나: /, ''), answer: response.join('\n').replace(/^[^:\n]+: /, '') };
 }
 
-async function askAI(key: string, message: string, entries: Entry[], preference: string) {
-  const history = entries.filter(entry => entry.kind === 'chat').slice(-3).flatMap(entry => {
-    const { question, answer } = conversationParts(entry);
-    return [{ role: 'user', content: question.slice(0, 900) }, { role: 'assistant', content: answer.slice(0, 900) }];
-  });
+async function askAI(key: string, providerKey: string, message: string, history: AiTurn[], preference: string) {
   const response = await fetch(aiService + '/chat', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+    headers: {
+      'Content-Type': 'application/json', Authorization: 'Bearer ' + key,
+      ...(providerKey ? { 'X-OpenAI-Key': providerKey } : {}),
+    },
     body: JSON.stringify({ message, history, preference }),
     signal: AbortSignal.timeout(85_000),
   });
   const result = await response.json();
+  if (response.status === 401) throw new AIAuthenticationError(result.error);
   if (!response.ok || typeof result.text !== 'string' || !Array.isArray(result.citations)) {
     throw new Error(typeof result.error === 'string' ? result.error : 'AI 응답을 가져오지 못했어요. 다시 시도해 주세요.');
   }
@@ -58,6 +64,14 @@ export default function Home() {
   const [reaction, setReaction] = useState<{ kind: 'wave' | 'talk' }>();
   const [aiKey, setAiKey] = useState('');
   const [aiKeyDraft, setAiKeyDraft] = useState('');
+  const [aiPanelOpen, setAiPanelOpen] = useState(false);
+  const [aiMode, setAiMode] = useState<AiMode>();
+  const [aiModeError, setAiModeError] = useState(false);
+  const [aiHistory, setAiHistory] = useState<AiTurn[]>([]);
+  const [providerKey, setProviderKey] = useState('');
+  const [providerDraft, setProviderDraft] = useState('');
+  const [googleReady, setGoogleReady] = useState(false);
+  const [googleLoadError, setGoogleLoadError] = useState(false);
   const [now, setNow] = useState(0);
   const [nameDraft, setNameDraft] = useState<string>();
   const [lesson, setLesson] = useState<Lesson>('간결하게');
@@ -69,6 +83,26 @@ export default function Home() {
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const conversation = useRef<HTMLDivElement>(null);
+  const needsProviderKey = aiMode?.mode === 'google' && aiMode.byok;
+  const aiConnected = Boolean(aiKey && (!needsProviderKey || providerKey));
+
+  useEffect(() => {
+    if (!aiPanelOpen || !aiService || aiMode || aiKey) return;
+    let active = true;
+    void fetch(aiService + '/auth-mode', { signal: AbortSignal.timeout(85_000) }).then(async response => {
+      if (!active) return;
+      if (response.status === 404) {
+        setAiMode({ mode: 'key' });
+        return;
+      }
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (!active) return;
+      if (data.mode === 'key' || (data.mode === 'google' && typeof data.clientId === 'string')) setAiMode(data);
+      else throw new Error();
+    }).catch(() => { if (active) setAiModeError(true); });
+    return () => { active = false; };
+  }, [aiKey, aiMode, aiPanelOpen]);
 
   useEffect(() => {
     const panel = conversation.current;
@@ -114,6 +148,43 @@ export default function Home() {
     } finally {
       setBusy(false);
     }
+  }
+
+  function openAiPanel() {
+    setAiModeError(false);
+    setAiPanelOpen(true);
+  }
+
+  function endAI() {
+    setAiKey('');
+    setAiHistory([]);
+    setProviderKey('');
+    setProviderDraft('');
+    setAiMode(undefined);
+    setAiPanelOpen(false);
+  }
+
+  function connectAI(credential: string) {
+    void perform(async () => {
+      const response = await fetch(aiService + '/connect', {
+        method: 'POST', headers: { Authorization: 'Bearer ' + credential },
+        signal: AbortSignal.timeout(85_000),
+      }).catch(() => undefined);
+      if (!response?.ok) {
+        const data = await response?.json().catch(() => undefined);
+        throw new Error(data?.error ?? 'AI 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.');
+      }
+      setAiHistory([]);
+      setAiKey(credential);
+      setAiKeyDraft('');
+      if (needsProviderKey) {
+        setStatus('Google 로그인 완료. 개인 OpenAI API 키를 입력해 주세요.');
+      } else {
+        setAiPanelOpen(false);
+        setStatus('AI를 연결했어요. 달북이에게 말을 걸어 보세요.');
+        window.requestAnimationFrame(() => document.getElementById('message')?.focus());
+      }
+    });
   }
 
   async function save(update: (entries: Entry[], journal: Journal) => Entry[], success: string) {
@@ -166,12 +237,24 @@ export default function Home() {
         if (!answer && /환율|환전|환산/.test(text)) answer = '예를 들어 “100달러를 원으로”라고 적어 주세요.';
         if (!answer && /날씨/.test(text)) answer = '현재는 오늘 날씨를 확인할 수 있어요. “오늘 날씨”라고 물어봐 주세요.';
       }
+      if (!answer && aiService && !aiConnected) {
+        openAiPanel();
+        setStatus(aiKey && needsProviderKey ? '개인 OpenAI API 키를 입력한 뒤 메시지를 보낼 수 있어요.'
+          : 'AI를 연결한 뒤 지금 메시지를 보낼 수 있어요.');
+        return;
+      }
       if (!answer && aiService && aiKey) {
         try {
-          const result = await askAI(aiKey, text, entries, current.personality);
+          const result = await askAI(aiKey, providerKey, text, aiHistory, current.personality);
           answer = result.text;
           citations = result.citations;
+          setAiHistory(previous => [...previous, { role: 'user' as const, content: text.slice(0, 900) },
+            { role: 'assistant' as const, content: result.text.slice(0, 900) }].slice(-6));
         } catch (reason) {
+          if (reason instanceof AIAuthenticationError) {
+            endAI();
+            openAiPanel();
+          }
           const detail = reason instanceof Error && !(reason instanceof TypeError) && reason.name !== 'TimeoutError'
             ? reason.message : 'AI 서버에 연결하지 못했어요. 잠시 후 다시 보내 주세요.';
           throw new Error(detail);
@@ -274,6 +357,8 @@ export default function Home() {
 
   return (
     <main>
+      {(calendarClient || aiMode?.mode === 'google') && <Script id="google-identity" src="https://accounts.google.com/gsi/client"
+        strategy="afterInteractive" onReady={() => setGoogleReady(true)} onError={() => setGoogleLoadError(true)} />}
       <header className="hero">
         <Turtle size={age.size} reaction={reaction} />
         <div>
@@ -314,6 +399,58 @@ export default function Home() {
             {weather.startsWith('오늘 주변') && <a className="underline" href="https://open-meteo.com/">출처 Open-Meteo</a>}
           </div>}
         </div>
+        {aiService && <div className="row wrap">
+          <span className="hint" role="status">{aiConnected ? 'AI 연결됨' : aiKey ? 'OpenAI 키 입력 필요' : 'AI 연결 꺼짐'}</span>
+          <button type="button" className="secondary" disabled={busy} aria-expanded={aiPanelOpen}
+            onClick={() => aiPanelOpen ? setAiPanelOpen(false) : openAiPanel()}>{aiPanelOpen ? '닫기' : aiKey ? 'AI 설정' : 'AI 연결'}</button>
+        </div>}
+        {aiService && aiPanelOpen && <div className="ai-connection">
+          {aiKey && <button type="button" className="secondary" disabled={busy} onClick={endAI}>AI 연결 종료</button>}
+          {aiKey && needsProviderKey && <form onSubmit={event => {
+            event.preventDefault();
+            const key = providerDraft.trim();
+            if (!/^sk-[A-Za-z0-9_-]{16,509}$/.test(key)) {
+              setError('OpenAI API 키 형식을 확인해 주세요.');
+              return;
+            }
+            setProviderKey(key);
+            setProviderDraft('');
+            setAiPanelOpen(false);
+            setError('');
+            setStatus('개인 키를 연결했어요. 달북이에게 말을 걸어 보세요.');
+          }}>
+            <p className="hint">내 키로 요청하고 사용료는 내 OpenAI 계정에 청구돼요. 키는 이 탭을 닫으면 지워져요.</p>
+            <label htmlFor="openai-user-key">내 OpenAI API 키</label>
+            <div className="row">
+              <input id="openai-user-key" type="password" autoComplete="off" maxLength={512}
+                value={providerDraft} onChange={event => setProviderDraft(event.target.value)} />
+              <button disabled={busy || !providerDraft.trim()}>{providerKey ? '키 바꾸기' : 'AI 사용하기'}</button>
+            </div>
+          </form>}
+          {!aiKey && !aiMode && <p className="hint">{aiModeError
+            ? 'AI 서버에 연결하지 못했어요. 닫았다가 다시 열어 주세요.'
+            : 'AI 연결 방식을 확인하고 있어요.'}</p>}
+          {!aiKey && aiMode?.mode === 'google' && <>
+            <p className="hint">{aiMode.byok ? 'Google로 로그인한 뒤 내 OpenAI API 키로 AI를 사용해요.'
+              : '허용된 Google 계정으로 로그인해 주세요.'} AI 질문과 이번 연결에서 나눈 최근 대화 최대 3회가 OpenAI에 전송돼요.</p>
+            {googleLoadError ? <p role="alert">Google 로그인 화면을 불러오지 못했어요. 다시 열어 주세요.</p>
+              : <GoogleSignIn clientId={aiMode.clientId} ready={googleReady} disabled={busy} onCredential={connectAI} />}
+          </>}
+          {!aiKey && aiMode?.mode === 'key' && <form onSubmit={event => {
+              event.preventDefault();
+              const key = aiKeyDraft.trim();
+              if (key.length < 32) return;
+              connectAI(key);
+            }}>
+              <p className="hint">AI 질문과 이번 연결에서 나눈 최근 대화 최대 3회가 OpenAI에 전송돼요.</p>
+              <label htmlFor="ai-access">달북이 AI 연결 키</label>
+              <div className="row">
+                <input id="ai-access" type="password" autoComplete="off" value={aiKeyDraft}
+                  onChange={event => setAiKeyDraft(event.target.value)} />
+                <button disabled={busy || aiKeyDraft.trim().length < 32}>연결</button>
+              </div>
+            </form>}
+        </div>}
         <form className="composer" onSubmit={send}>
           <label htmlFor="message" className="sr-only">거북이에게 할 말</label>
           <div className="row">
@@ -328,34 +465,6 @@ export default function Home() {
       <details className="card tools">
         <summary>달북이 설정 및 도구</summary>
         <div className="tool-list">
-          {aiService && <details className="card">
-            <summary>AI 대화 연결</summary>
-            <p className="hint">연결하면 AI 질문과 최근 대화 최대 3회가 OpenAI에 전송돼요.</p>
-            {aiKey ? <button type="button" className="secondary" disabled={busy}
-              onClick={() => setAiKey('')}>AI 연결 종료</button>
-              : <form onSubmit={event => {
-                event.preventDefault();
-                const key = aiKeyDraft.trim();
-                void perform(async () => {
-                  const response = await fetch(aiService + '/connect', {
-                    method: 'POST', headers: { Authorization: 'Bearer ' + key },
-                    signal: AbortSignal.timeout(85_000),
-                  }).catch(() => undefined);
-                  if (!response?.ok) throw new Error(response?.status === 401
-                    ? 'AI 연결 키를 확인해 주세요.' : 'AI 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.');
-                  setAiKey(key);
-                  setAiKeyDraft('');
-                  setStatus('이 화면에서 AI 대화를 사용할 수 있어요.');
-                });
-              }}>
-                <label htmlFor="ai-access">달북이 AI 연결 키</label>
-                <div className="row">
-                  <input id="ai-access" type="password" autoComplete="off" value={aiKeyDraft}
-                    onChange={event => setAiKeyDraft(event.target.value)} />
-                  <button disabled={busy || aiKeyDraft.trim().length < 32}>연결</button>
-                </div>
-              </form>}
-          </details>}
             <details className="card">
               <summary>달북이 설정과 성장</summary>
             <div className="mt-3">
@@ -434,7 +543,7 @@ export default function Home() {
               </section>
           </div>
           </details>
-          <Calendar />
+          <Calendar googleReady={googleReady} googleLoadError={googleLoadError} />
           <PlaceSearch />
           <details className="card">
             <summary>암호화 백업 및 복원</summary>

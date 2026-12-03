@@ -1,16 +1,43 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage } from 'node:http';
+import { OAuth2Client } from 'google-auth-library';
 
 const secret = process.env.DALBUKI_ACCESS_KEY ?? '';
 const apiKey = process.env.OPENAI_API_KEY;
 const model = process.env.OPENAI_MODEL;
 const origin = process.env.DALBUKI_WEB_ORIGIN;
-if (!apiKey || !model || !origin || secret.length < 32 || !/^https?:\/\/[^/]+$/.test(origin)) {
-  throw new Error('Set OPENAI_API_KEY, OPENAI_MODEL, DALBUKI_WEB_ORIGIN and a DALBUKI_ACCESS_KEY of 32 characters or more.');
+const googleClientId = process.env.GOOGLE_CLIENT_ID?.trim();
+const publicByok = process.env.DALBUKI_PUBLIC_BYOK === 'true';
+const allowedEmails = new Set((process.env.DALBUKI_ALLOWED_GOOGLE_EMAILS ?? '')
+  .split(',').map(email => email.trim().toLowerCase()).filter(Boolean));
+if ((!publicByok && !apiKey) || !model || !origin || !/^https?:\/\/[^/]+$/.test(origin)) {
+  throw new Error('Set OPENAI_MODEL, DALBUKI_WEB_ORIGIN and OPENAI_API_KEY for personal mode.');
+}
+if (publicByok ? !googleClientId
+  : (googleClientId || allowedEmails.size) ? (!googleClientId || !allowedEmails.size) : secret.length < 32) {
+  throw new Error('Set GOOGLE_CLIENT_ID with DALBUKI_ALLOWED_GOOGLE_EMAILS, or configure the legacy DALBUKI_ACCESS_KEY.');
 }
 
 const digest = (value: string) => createHash('sha256').update(value).digest();
 const expected = digest('Bearer ' + secret);
+const google = new OAuth2Client();
+
+async function checkAccess(authorization: string): Promise<{ status: 200; account: string } | { status: 401 } | { status: 403 }> {
+  if (!googleClientId) return timingSafeEqual(digest(authorization), expected)
+    ? { status: 200, account: 'personal' } : { status: 401 };
+  if (!authorization.startsWith('Bearer ') || authorization.length > 8192) return { status: 401 };
+  try {
+    const ticket = await google.verifyIdToken({ idToken: authorization.slice(7), audience: googleClientId });
+    const account = ticket.getPayload();
+    if (!account?.sub || !account.exp || account.exp * 1000 <= Date.now()) return { status: 401 };
+    const email = account.email?.toLowerCase();
+    if (!account.email_verified || !email || (!publicByok &&
+        ((!email.endsWith('@gmail.com') && !account.hd) || !allowedEmails.has(email)))) return { status: 403 };
+    return { status: 200, account: account.sub };
+  } catch {
+    return { status: 401 };
+  }
+}
 const instructions = [
   '당신은 친근하고 상냥한 존댓말을 쓰는 달북이입니다. 쉬운 말로 핵심부터 짧게 대답하세요.',
   '진행하기 어려우면 짧게 이유를 말하고 가능한 대안이나 다음 방법을 제안하세요.',
@@ -23,7 +50,8 @@ const instructions = [
 type Turn = { role: 'user' | 'assistant'; content: string };
 type Citation = { type?: string; url?: string; title?: string; end_index?: number };
 type Output = { type: string; content?: { type: string; text?: string; annotations?: Citation[] }[] };
-let inFlight = false;
+const inFlight = new Set<string>();
+const dailyByAccount = new Map<string, number>();
 let day = '';
 let count = 0;
 
@@ -82,21 +110,31 @@ const server = createServer(async (request, response) => {
     response.end(JSON.stringify(body));
   };
   if (request.url === '/health' && request.method === 'GET') return send(200, { ok: true });
+  if (request.url === '/auth-mode' && request.method === 'GET') {
+    if (!sameOrigin) return send(403, { error: '연결 주소를 확인해 주세요.' });
+    return send(200, googleClientId ? { mode: 'google', clientId: googleClientId, byok: publicByok } : { mode: 'key' });
+  }
   if (request.url !== '/chat' && request.url !== '/connect') return send(404, { error: '요청 주소를 확인해 주세요.' });
   if (!sameOrigin) return send(403, { error: '연결 주소를 확인해 주세요.' });
   if (request.method === 'OPTIONS') {
     response.writeHead(204, {
       'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-OpenAI-Key',
     });
     response.end();
     return;
   }
   if (request.method !== 'POST') return send(405, { error: '요청 방식을 확인해 주세요.' });
-  if (!timingSafeEqual(digest(request.headers.authorization ?? ''), expected)) {
-    return send(401, { error: 'AI 연결 키를 확인해 주세요.' });
-  }
+  const access = await checkAccess(request.headers.authorization ?? '');
+  if (access.status === 403) return send(403, { error: '이 Google 계정은 AI 사용이 허용되지 않았어요. 계정을 확인해 주세요.' });
+  if (access.status === 401) return send(401, { error: googleClientId
+    ? 'Google 로그인이 만료됐거나 유효하지 않아요. 다시 로그인해 주세요.'
+    : 'AI 연결 키를 확인해 주세요.' });
   if (request.url === '/connect') return send(200, { ok: true });
+  const userKey = request.headers['x-openai-key'];
+  if (publicByok && (typeof userKey !== 'string' || !/^sk-[A-Za-z0-9_-]{16,509}$/.test(userKey))) {
+    return send(400, { error: '개인 OpenAI API 키를 확인해 주세요.' });
+  }
   let input: Awaited<ReturnType<typeof readInput>>;
   try {
     input = await readInput(request);
@@ -104,16 +142,21 @@ const server = createServer(async (request, response) => {
     return send(400, { error: '메시지가 너무 길거나 형식이 올바르지 않아요. 짧게 적어 주세요.' });
   }
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' }).format();
-  if (today !== day) { day = today; count = 0; }
-  if (inFlight || count >= 20) return send(429, { error: '요청 한도에 도달했어요. 잠시 후 또는 내일 다시 시도해 주세요.' });
+  if (today !== day) { day = today; count = 0; dailyByAccount.clear(); }
+  const accountCalls = dailyByAccount.get(access.account) ?? 0;
+  if (inFlight.has(access.account) || inFlight.size >= (publicByok ? 3 : 1) ||
+      count >= (publicByok ? 100 : 20) || accountCalls >= 20) {
+    return send(429, { error: '요청 한도에 도달했어요. 잠시 후 또는 내일 다시 시도해 주세요.' });
+  }
 
   const casual = /^(?:안녕(?:하세요)?|반가워(?:요)?|고마워(?:요)?|잘 자(?:요)?|심심해(?:요)?|같이 놀자)[!.?\s]*$/.test(input.message);
-  inFlight = true;
+  inFlight.add(access.account);
+  dailyByAccount.set(access.account, accountCalls + 1);
   count++;
   try {
     const upstream = await fetch('https://api.openai.com/v1/responses', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (publicByok ? userKey : apiKey) },
       body: JSON.stringify({
         model, store: false, max_output_tokens: 1200,
         instructions: instructions + '\n사용자가 선호하는 답변 방식: ' + input.preference +
@@ -123,7 +166,7 @@ const server = createServer(async (request, response) => {
       }),
       signal: AbortSignal.timeout(30_000),
     });
-    if (!upstream.ok) return send(502, { error: 'AI 답변을 가져오지 못했어요. API 연결과 사용량 한도를 확인해 주세요.' });
+    if (!upstream.ok) return send(502, { error: 'AI 답변을 가져오지 못했어요. OpenAI 키와 프로젝트의 사용량 한도를 확인해 주세요.' });
     const result = extract((await upstream.json()).output ?? []);
     if (!result.text || (!casual && !result.citations.length)) {
       return send(200, { text: '확인할 만한 출처를 찾지 못했어요. 질문 범위를 좁혀 다시 물어보거나 참고할 문서 이름을 알려주세요.', citations: [] });
@@ -132,7 +175,7 @@ const server = createServer(async (request, response) => {
   } catch {
     return send(502, { error: 'AI 연결이 지연됐어요. 잠시 후 다시 보내 주세요.' });
   } finally {
-    inFlight = false;
+    inFlight.delete(access.account);
   }
 });
 

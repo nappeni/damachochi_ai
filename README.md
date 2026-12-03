@@ -16,7 +16,7 @@
 
 ## 실행과 배포
 
-실제 AI를 쓰려면 달북이에서 **설정 및 도구 → AI 대화 연결**을 열고 운영자가 만든 달북이 연결 키를 입력하세요. OpenAI API 키는 운영자가 AI 서버 환경 변수에만 설정해요.
+공개 테스트에서 실제 AI를 쓰려면 대화창의 **AI 연결**을 열고 Google로 로그인한 뒤 본인의 OpenAI API 키를 입력하세요. 별도 가입 신청 없이 시작하며, AI 사용료는 본인 OpenAI 계정에 청구돼요.
 
 Render는 [달북이 화면](https://damachochi-ai.onrender.com)과 [AI 서버 상태 확인](https://damachochi-ai-api.onrender.com/health)을 각각 제공해요. 로컬 실행과 Google Calendar·카카오맵·AI 설정은 [실행·배포 안내](source/README.md)에 정리했어요.
 
