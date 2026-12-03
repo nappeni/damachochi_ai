@@ -55,6 +55,8 @@ Render에서 **Static Site**를 만들고 배포할 Git 저장소를 연결합�
 
 기존 Static Site는 계속 사용하고, 같은 저장소로 Render **Web Service** 한 개를 추가합니다.
 
+현재 운영 주소는 [Static Site](https://damachochi-ai.onrender.com)와 [AI Web Service 상태 확인](https://damachochi-ai-api.onrender.com/health)입니다. 상태 확인에서 `{"ok":true}`가 나오면 서버가 실행 중입니다. 실제 AI 답변은 앱에서 연결 키로 인증한 뒤 확인합니다.
+
 | Web Service 항목 | 값 |
 |---|---|
 | Root Directory | `source` |
