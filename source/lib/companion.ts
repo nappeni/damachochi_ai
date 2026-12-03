@@ -19,26 +19,50 @@ export type Entry = {
 };
 export const defaultCompanionName = '달북이';
 export const maximumCompanionNameLength = 24;
-export type Journal = { version: 1; entries: Entry[]; companionName?: string };
+export type Journal = { version: 1; entries: Entry[]; companionName?: string; metAt?: number };
 export const emptyJournal: Journal = { version: 1, entries: [] };
 
-export function profile(entries: Entry[]) {
-  const active = entries.filter(entry => !entry.undone);
+export function firstMeeting(journal: Journal) {
+  return journal.metAt ?? journal.entries.reduce<number | undefined>(
+    (earliest, entry) => earliest === undefined ? entry.at : Math.min(earliest, entry.at),
+    undefined,
+  );
+}
+
+export function growth(metAt: number | undefined, now: number) {
+  const days = metAt === undefined ? 0 : Math.max(0, (now - metAt) / 86_400_000);
+  return {
+    days: Math.floor(days),
+    size: 26 + Math.min(days, 180) / 180 * 30,
+    stage: days >= 180 ? '어른 거북' : days >= 30 ? '자라는 거북' : '어린 거북',
+  };
+}
+
+export function profile(journal: Journal, now: number) {
+  const active = journal.entries.filter(entry => !entry.undone);
   const lesson = active.findLast(entry => entry.kind === 'lesson');
-  const counts: Record<Activity, number> = { research: 0, writing: 0, organizing: 0 };
-  let favorite: Activity | undefined;
+  const days = growth(firstMeeting(journal), now).days;
+  const activityDays: Record<Activity, Set<number>> = {
+    research: new Set(), writing: new Set(), organizing: new Set(),
+  };
   for (const entry of active) {
     if (entry.kind !== 'activity') continue;
     const activity = entry.value as Activity;
-    counts[activity]++;
-    if (!favorite || counts[activity] >= counts[favorite]) favorite = activity;
+    activityDays[activity].add(Math.floor((entry.at + 32_400_000) / 86_400_000));
   }
+  const favorite = (Object.keys(activities) as Activity[]).reduce(
+    (best, activity) => activityDays[activity].size > activityDays[best].size ? activity : best,
+    'research',
+  );
+  const count = activityDays[favorite].size;
+  const hasHobby = days >= 14 && count >= 3;
+  const hasJob = days >= 30 && count >= 10;
   return {
     personality: lesson?.value ?? '다정하게',
-    hobby: favorite ? activities[favorite].hobby : '아직 탐색 중',
-    job: favorite && counts[favorite] >= 2 ? activities[favorite].job : '개인 비서',
+    hobby: hasHobby ? activities[favorite].hobby : '아직 탐색 중',
+    job: hasJob ? activities[favorite].job : '개인 비서',
     lessonReason: lesson?.text,
-    activityReason: favorite ? `${activities[favorite].label} 활동 ${counts[favorite]}회` : undefined,
+    activityReason: hasHobby ? `${activities[favorite].label} 활동 ${count}일` : undefined,
   };
 }
 
@@ -59,6 +83,10 @@ export function validateJournal(value: unknown): Journal {
       (typeof journal.companionName !== 'string' || !journal.companionName.trim() ||
         journal.companionName.length > maximumCompanionNameLength)) {
     throw new Error('백업에 저장된 캐릭터 이름이 올바르지 않습니다.');
+  }
+  if (journal.metAt !== undefined &&
+      (!Number.isFinite(journal.metAt) || journal.metAt < 0 || journal.metAt > 8.64e15)) {
+    throw new Error('백업에 저장된 첫 만남 날짜가 올바르지 않습니다.');
   }
   const ids = new Set<string>();
   for (const entry of journal.entries) {

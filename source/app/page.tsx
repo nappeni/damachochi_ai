@@ -3,10 +3,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { createBackup, readBackup } from '../lib/backup';
 import {
-  activities, defaultCompanionName, lessons, maximumCompanionNameLength, profile, reply,
+  activities, defaultCompanionName, emptyJournal, firstMeeting, growth, lessons, maximumCompanionNameLength, profile, reply,
   type Activity, type Entry, type Journal, type Lesson,
 } from '../lib/companion';
 import { journalTransaction } from '../lib/storage';
+import { calculationAnswer, exchangeAnswer, parseConversion, todayAnswer, weatherAnswer, weatherLocation } from '../lib/quick-answers';
 import Calendar from './calendar';
 
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
@@ -14,6 +15,9 @@ const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeS
 export default function Home() {
   const [journal, setJournal] = useState<Journal>();
   const [message, setMessage] = useState('');
+  const [weatherPrompt, setWeatherPrompt] = useState(false);
+  const [weather, setWeather] = useState('');
+  const [now, setNow] = useState(0);
   const [nameDraft, setNameDraft] = useState<string>();
   const [lesson, setLesson] = useState<Lesson>('간결하게');
   const [editing, setEditing] = useState<string>();
@@ -27,6 +31,7 @@ export default function Home() {
   useEffect(() => {
     let active = true;
     const refresh = () => {
+      setNow(Date.now());
       void journalTransaction().then(data => {
         if (active) setJournal(data);
       }).catch(() => {
@@ -34,17 +39,22 @@ export default function Home() {
       });
     };
     refresh();
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
     window.addEventListener('focus', refresh);
     return () => {
       active = false;
+      window.clearInterval(timer);
       window.removeEventListener('focus', refresh);
     };
   }, []);
 
   const entries = journal?.entries ?? [];
   const companionName = journal?.companionName ?? defaultCompanionName;
-  const current = profile(entries);
+  const metAt = journal && firstMeeting(journal);
+  const age = growth(metAt, now);
+  const current = profile(journal ?? emptyJournal, now);
   const disabled = !journal || busy;
+  const activityDisabled = disabled || metAt === undefined;
 
   async function perform(operation: () => Promise<void>) {
     setBusy(true);
@@ -59,8 +69,10 @@ export default function Home() {
     }
   }
 
-  async function save(update: (entries: Entry[]) => Entry[], success: string) {
-    const next = await journalTransaction(previous => ({ ...previous, entries: update(previous.entries) }));
+  async function save(update: (entries: Entry[], journal: Journal) => Entry[], success: string) {
+    const next = await journalTransaction(previous => ({
+      ...previous, metAt: firstMeeting(previous), entries: update(previous.entries, previous),
+    }));
     setJournal(next);
     setPendingRestore(undefined);
     setStatus(success);
@@ -74,12 +86,66 @@ export default function Home() {
   function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = message.trim();
-    if (!text || disabled) return;
+    if (!text || activityDisabled) return;
+    setWeatherPrompt(false);
+    setWeather('');
+    if (/날씨/.test(text) && !/내일|모레|어제|다음\s*주/.test(text)) {
+      setError('');
+      setStatus('');
+      setWeatherPrompt(true);
+      setMessage('');
+      return;
+    }
     void perform(async () => {
-      await save(previous => add(previous, {
-        kind: 'chat', text: `나: ${text}\n${companionName}: ${reply(profile(previous).personality)}`,
+      let answer: string | undefined;
+      const conversion = parseConversion(text) ??
+        (/^(?:오늘\s*)?(?:달러|엔화?|유로|위안화?|파운드|[A-Za-z]{3})\s*환율[?\s]*$/i.test(text)
+          ? parseConversion('1 ' + text.replace(/오늘\s*|\s*환율[?\s]*$/g, '') + ' 원') : undefined);
+      if (conversion) {
+        try {
+          answer = await exchangeAnswer(conversion);
+        } catch {
+          answer = '기준 환율을 가져오지 못했어요. 통화 이름을 확인하거나 잠시 후 다시 요청해 주세요.';
+        }
+      } else if (/오늘\s*(?:날짜|몇\s*월|며칠|무슨\s*요일)|지금\s*(?:날짜|며칠)/.test(text)) {
+        answer = todayAnswer();
+      } else {
+        try {
+          answer = calculationAnswer(text);
+        } catch (reason) {
+          answer = reason instanceof Error ? reason.message : '숫자와 연산 기호를 확인해 주세요.';
+        }
+        if (!answer && /환율|환전|환산/.test(text)) answer = '예를 들어 “100달러를 원으로”라고 적어 주세요.';
+        if (!answer && /날씨/.test(text)) answer = '현재는 오늘 날씨를 확인할 수 있어요. “오늘 날씨”라고 물어봐 주세요.';
+      }
+      await save((previous, saved) => add(previous, {
+        kind: 'chat', text: `나: ${text}\n${companionName}: ${answer ?? reply(profile(saved, now).personality)}`,
       }), '대화를 저장했습니다.');
       setMessage('');
+    });
+  }
+
+  function lookUpWeather() {
+    setWeatherPrompt(false);
+    void perform(async () => {
+      const coords = await weatherLocation();
+      try {
+        setWeather(await weatherAnswer(coords));
+      } catch {
+        setError('날씨를 불러오지 못했어요. 잠시 후 다시 시도하거나 날씨 앱에서 확인해 주세요.');
+      }
+    });
+  }
+
+  function meet() {
+    void perform(async () => {
+      const met = Date.now();
+      setJournal(await journalTransaction(previous => ({
+        ...previous, metAt: firstMeeting(previous) ?? met,
+      })));
+      setNow(met);
+      setPendingRestore(undefined);
+      setStatus(`${companionName}: 만나서 반가워요! 우리 천천히 친해져요.`);
     });
   }
 
@@ -97,7 +163,7 @@ export default function Home() {
 
   function teach(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (disabled) return;
+    if (activityDisabled) return;
     void perform(async () => {
       const text = `답변은 ${lesson}`;
       await save(previous => editing
@@ -148,15 +214,23 @@ export default function Home() {
   return (
     <main>
       <header className="hero">
-        <div className="avatar" aria-hidden="true">🐢</div>
+        <div className="avatar" aria-hidden="true" style={{ fontSize: age.size }}>🐢</div>
         <div>
           <h1 className="break-all">{companionName}</h1>
           <p>대화하고 함께 일하며 성장하는 나의 거북이 비서</p>
+          {metAt !== undefined && <p>{age.stage} · 함께한 지 {age.days === 0 ? '첫날' : age.days + '일'}</p>}
           {nameDraft === undefined &&
             <button type="button" className="secondary mt-2" disabled={disabled}
               onClick={() => setNameDraft(companionName)}>이름 바꾸기</button>}
         </div>
       </header>
+      {journal && metAt === undefined && (
+        <section className="card" aria-label="첫 만남">
+          <h2>어린 거북과 첫 만남</h2>
+          <p>“안녕하세요! 저는 {companionName}예요. 우리 천천히 친해져요.”</p>
+          <button type="button" className="mt-2" disabled={disabled} onClick={meet}>처음 인사하기</button>
+        </section>
+      )}
       {nameDraft !== undefined && (
         <form className="card" onSubmit={rename}>
           <label htmlFor="companion-name">거북이 이름</label>
@@ -191,9 +265,23 @@ export default function Home() {
             <div className="row">
               <input id="message" value={message} maxLength={1000}
                 onChange={event => setMessage(event.target.value)} />
-              <button disabled={disabled || !message.trim()}>보내기</button>
+              <button disabled={activityDisabled || !message.trim()}>보내기</button>
             </div>
           </form>
+          {weatherPrompt && <div className="restore">
+            <p>오늘 날씨를 알아보려면 현재 위치가 필요해요. 대략적인 위치를 Open-Meteo에 보내도 될까요?</p>
+            <div className="row wrap">
+              <button disabled={busy} onClick={lookUpWeather}>위치 사용 허용</button>
+              <button className="secondary" onClick={() => {
+                setWeatherPrompt(false);
+                setWeather('괜찮아요. 위치 공유 없이 쓰는 날씨 앱에서 지역을 직접 찾아보세요.');
+              }}>건너뛰기</button>
+            </div>
+          </div>}
+          {weather && <div className="restore" role="status">
+            <p>{weather}</p>
+            {weather.startsWith('오늘 주변') && <a className="underline" href="https://open-meteo.com/">출처 Open-Meteo</a>}
+          </div>}
         </section>
         <section className="card">
           <h2>교육과 공동 활동</h2>
@@ -203,18 +291,18 @@ export default function Home() {
               <select id="lesson" value={lesson} onChange={event => setLesson(event.target.value as Lesson)}>
                 {lessons.map(item => <option key={item}>{item}</option>)}
               </select>
-              <button disabled={disabled}>{editing ? '수정 저장' : '가르치기'}</button>
+              <button disabled={activityDisabled}>{editing ? '수정 저장' : '가르치기'}</button>
               {editing && <button type="button" className="secondary" onClick={() => setEditing(undefined)}>취소</button>}
             </div>
           </form>
           <h3>함께 완료한 모의 업무 기록</h3>
           <div className="row wrap">
             {(Object.keys(activities) as Activity[]).map(activity =>
-              <button className="secondary" disabled={disabled} key={activity} onClick={() => complete(activity)}>
+              <button className="secondary" disabled={activityDisabled} key={activity} onClick={() => complete(activity)}>
                 {activities[activity].label}
               </button>)}
           </div>
-          <p className="hint">가장 자주 한 활동이 취미가 되고, 두 번 이상 하면 관련 직업을 맡습니다.</p>
+          <p className="hint">여러 날에 걸쳐 함께한 활동이 쌓이면 취미와 직업이 생겨요.</p>
         </section>
       </div>
       <section className="card">

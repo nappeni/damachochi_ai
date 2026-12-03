@@ -4,7 +4,7 @@
 body { margin: 0; font-family: system-ui, "Malgun Gothic", sans-serif; }
 main { max-width: 960px; margin: auto; padding: 40px 24px 52px; display: grid; gap: 16px; }
 .hero { display: flex; align-items: center; gap: 16px; margin-bottom: 6px; }
-.avatar { display: grid; place-items: center; width: 72px; height: 72px; border-radius: 22px; font-size: 38px; background: #e0ebd8; }
+.avatar { display: grid; place-items: center; width: 72px; height: 72px; flex-shrink: 0; border-radius: 22px; background: #e0ebd8; }
 h1 { margin: 0; font-size: clamp(23px, 4vw, 34px); letter-spacing: -.045em; font-weight: 750; }
 .hero p, .hint { color: #536257; font-size: 14px; }
 .card { background: white; border: 1px solid #dce5da; border-radius: 16px; padding: 20px; min-width: 0; }
