@@ -9,6 +9,7 @@ import {
 import { journalTransaction } from '../lib/storage';
 import { calculationAnswer, exchangeAnswer, parseConversion, todayAnswer, weatherAnswer, weatherLocation } from '../lib/quick-answers';
 import Calendar from './calendar';
+import PlaceSearch from './place-search';
 
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -333,6 +334,7 @@ export default function Home() {
         </ol>
       </section>
       <Calendar />
+      <PlaceSearch />
       <details className="card">
         <summary>암호화 백업 및 복원</summary>
         <label htmlFor="backup-password">백업 암호</label>

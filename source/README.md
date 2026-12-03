@@ -40,3 +40,13 @@ Render에서 **Static Site**를 만들고 배포할 Git 저장소를 연결합�
 권한 범위는 `https://www.googleapis.com/auth/calendar.app.created`입니다. 액세스 토큰은 연결 중에만 메모리에 두며, 새로고침하거나 만료되면 다시 연결합니다. 브라우저에는 전용 캘린더 ID만 저장합니다. 연결 종료는 현재 화면의 토큰을 지우며, Google 계정에 부여한 권한 자체는 Google 계정의 서드 파티 연결 설정에서 철회할 수 있습니다.
 
 [Google 웹 OAuth 안내](https://developers.google.com/identity/oauth2/web/guides/use-token-model) · [캘린더 API 권한](https://developers.google.com/workspace/calendar/api/auth)
+
+## 카카오맵 연결
+
+1. 카카오 개발자 콘솔에서 무료 쿼터가 표시된 앱을 선택하고 **카카오맵 → 사용 설정**을 확인합니다.
+2. **앱 → 플랫폼 키 → JavaScript 키 → JavaScript SDK 도메인**에 실제 Render 주소를 추가합니다. 로컬 테스트가 필요하면 `http://localhost:3000`도 추가합니다.
+3. Render 환경 변수에 `NEXT_PUBLIC_KAKAO_MAP_JS_KEY`를 JavaScript 키로 설정하고 재배포합니다.
+
+키가 없으면 카카오맵 검색 링크를 열 수 있습니다. 키가 있으면 앱에서 검색 결과를 보고, 사용자가 내 주변 검색을 선택할 때만 대략적인 위치를 카카오에 전달합니다.
+
+[카카오맵 사용 설정](https://developers.kakao.com/docs/ko/kakaomap/common) · [지도 Web SDK](https://apis.map.kakao.com/web/documentation/)
