@@ -13,6 +13,7 @@ import Calendar from './calendar';
 import PlaceSearch from './place-search';
 import Turtle from './turtle';
 import GoogleSignIn from './google-sign-in';
+import { cleanAssistantOutput } from '../lib/assistant-output';
 
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 const aiService = process.env.NEXT_PUBLIC_DALBUKI_AI_URL?.replace(/\/$/, '');
@@ -22,15 +23,16 @@ type AiTurn = { role: 'user' | 'assistant'; content: string };
 class AIAuthenticationError extends Error {}
 
 function CitedAnswer({ answer, citations = [] }: { answer: string; citations?: Citation[] }) {
+  const clean = cleanAssistantOutput(answer, citations);
   let cursor = 0;
-  return <p>{[...citations].sort((a, b) => (a.at ?? answer.length) - (b.at ?? answer.length)).map((source, index) => {
-    const end = Math.min(source.at ?? answer.length, answer.length);
-    const text = answer.slice(cursor, end);
+  return <p>{clean.citations.sort((a, b) => (a.at ?? clean.text.length) - (b.at ?? clean.text.length)).map((source, index) => {
+    const end = Math.min(source.at ?? clean.text.length, clean.text.length);
+    const text = clean.text.slice(cursor, end);
     cursor = end;
     return <span key={index}>{text}{' '}
       <a className="underline text-sm" href={source.url} target="_blank" rel="noreferrer">[{source.title}]</a>
     </span>;
-  })}{answer.slice(cursor)}</p>;
+  })}{clean.text.slice(cursor)}</p>;
 }
 
 function conversationParts(entry: Entry) {
