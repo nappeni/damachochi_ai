@@ -17,7 +17,7 @@ import GoogleSignIn from './google-sign-in';
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 const aiService = process.env.NEXT_PUBLIC_DALBUKI_AI_URL?.replace(/\/$/, '');
 const calendarClient = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
-type AiMode = { mode: 'key' } | { mode: 'google'; clientId: string; byok: boolean };
+type AiMode = { mode: 'key' } | { mode: 'google'; clientId: string; byok: boolean; hosted?: boolean };
 type AiTurn = { role: 'user' | 'assistant'; content: string };
 class AIAuthenticationError extends Error {}
 
@@ -431,8 +431,9 @@ export default function Home() {
             ? 'AI 서버에 연결하지 못했어요. 닫았다가 다시 열어 주세요.'
             : 'AI 연결 방식을 확인하고 있어요.'}</p>}
           {!aiKey && aiMode?.mode === 'google' && <>
-            <p className="hint">{aiMode.byok ? 'Google로 로그인한 뒤 내 OpenAI API 키로 AI를 사용해요.'
-              : '허용된 Google 계정으로 로그인해 주세요.'} AI 질문과 이번 연결에서 나눈 최근 대화 최대 3회가 OpenAI에 전송돼요.</p>
+            <p className="hint">{aiMode.hosted ? 'Google로 로그인하면 AI 키 입력 없이 이용할 수 있어요.'
+              : aiMode.byok ? 'Google로 로그인한 뒤 내 OpenAI API 키로 AI를 사용해요.'
+                : '허용된 Google 계정으로 로그인해 주세요.'} AI 질문과 이번 연결에서 나눈 최근 대화 최대 3회가 OpenAI에 전송돼요.</p>
             {googleLoadError ? <p role="alert">Google 로그인 화면을 불러오지 못했어요. 다시 열어 주세요.</p>
               : <GoogleSignIn clientId={aiMode.clientId} ready={googleReady} disabled={busy} onCredential={connectAI} />}
           </>}

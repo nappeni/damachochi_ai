@@ -16,7 +16,9 @@
 
 ## 실행과 배포
 
-공개 테스트에서 실제 AI를 쓰려면 대화창의 **AI 연결**을 열고 Google로 로그인한 뒤 본인의 OpenAI API 키를 입력하세요. 별도 가입 신청 없이 시작하며, AI 사용료는 본인 OpenAI 계정에 청구돼요.
+공개 테스트에서 실제 AI를 쓰려면 대화창의 **AI 연결**에서 Google로 로그인하세요. 이용자는 OpenAI API 키를 입력하지 않아요. AI 사용료는 운영자가 부담하고, 하루·월간 사용 한도가 있어요.
+
+AI 한도가 소진되면 달북이가 다시 이용할 수 있는 시점이나 확인 방법을 안내해요. 날짜·계산·날씨·일정은 계속 사용할 수 있어요.
 
 Render는 [달북이 화면](https://damachochi-ai.onrender.com)과 [AI 서버 상태 확인](https://damachochi-ai-api.onrender.com/health)을 각각 제공해요. 로컬 실행과 Google Calendar·카카오맵·AI 설정은 [실행·배포 안내](source/README.md)에 정리했어요.
 

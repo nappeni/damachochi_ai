@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage } from 'node:http';
 import { OAuth2Client } from 'google-auth-library';
+import { hostedLimits, openHostedQuota } from './hosted-quota.ts';
 
 const secret = process.env.DALBUKI_ACCESS_KEY ?? '';
 const apiKey = process.env.OPENAI_API_KEY;
@@ -8,12 +9,18 @@ const model = process.env.OPENAI_MODEL;
 const origin = process.env.DALBUKI_WEB_ORIGIN;
 const googleClientId = process.env.GOOGLE_CLIENT_ID?.trim();
 const publicByok = process.env.DALBUKI_PUBLIC_BYOK === 'true';
+const publicHosted = process.env.DALBUKI_PUBLIC_HOSTED === 'true';
+const publicAccess = publicByok || publicHosted;
+const databaseUrl = process.env.DATABASE_URL;
 const allowedEmails = new Set((process.env.DALBUKI_ALLOWED_GOOGLE_EMAILS ?? '')
   .split(',').map(email => email.trim().toLowerCase()).filter(Boolean));
 if ((!publicByok && !apiKey) || !model || !origin || !/^https?:\/\/[^/]+$/.test(origin)) {
   throw new Error('Set OPENAI_MODEL, DALBUKI_WEB_ORIGIN and OPENAI_API_KEY for personal mode.');
 }
-if (publicByok ? !googleClientId
+if (publicHosted && (publicByok || !databaseUrl)) {
+  throw new Error('Hosted mode requires DATABASE_URL and DALBUKI_PUBLIC_BYOK to be disabled.');
+}
+if (publicAccess ? !googleClientId
   : (googleClientId || allowedEmails.size) ? (!googleClientId || !allowedEmails.size) : secret.length < 32) {
   throw new Error('Set GOOGLE_CLIENT_ID with DALBUKI_ALLOWED_GOOGLE_EMAILS, or configure the legacy DALBUKI_ACCESS_KEY.');
 }
@@ -31,7 +38,7 @@ async function checkAccess(authorization: string): Promise<{ status: 200; accoun
     const account = ticket.getPayload();
     if (!account?.sub || !account.exp || account.exp * 1000 <= Date.now()) return { status: 401 };
     const email = account.email?.toLowerCase();
-    if (!account.email_verified || !email || (!publicByok &&
+    if (!account.email_verified || !email || (!publicAccess &&
         ((!email.endsWith('@gmail.com') && !account.hd) || !allowedEmails.has(email)))) return { status: 403 };
     return { status: 200, account: account.sub };
   } catch {
@@ -54,6 +61,10 @@ const inFlight = new Set<string>();
 const dailyByAccount = new Map<string, number>();
 let day = '';
 let count = 0;
+const reserveHosted = publicHosted && databaseUrl
+  ? await openHostedQuota(databaseUrl, hostedLimits(process.env)).catch(() => {
+    throw new Error('Could not initialize the hosted AI quota database. Check DATABASE_URL and permissions.');
+  }) : undefined;
 
 async function readInput(request: IncomingMessage) {
   if (request.headers['content-type']?.split(';')[0] !== 'application/json') throw new Error();
@@ -112,7 +123,8 @@ const server = createServer(async (request, response) => {
   if (request.url === '/health' && request.method === 'GET') return send(200, { ok: true });
   if (request.url === '/auth-mode' && request.method === 'GET') {
     if (!sameOrigin) return send(403, { error: '연결 주소를 확인해 주세요.' });
-    return send(200, googleClientId ? { mode: 'google', clientId: googleClientId, byok: publicByok } : { mode: 'key' });
+    return send(200, googleClientId
+      ? { mode: 'google', clientId: googleClientId, byok: publicByok, hosted: publicHosted } : { mode: 'key' });
   }
   if (request.url !== '/chat' && request.url !== '/connect') return send(404, { error: '요청 주소를 확인해 주세요.' });
   if (!sameOrigin) return send(403, { error: '연결 주소를 확인해 주세요.' });
@@ -144,16 +156,28 @@ const server = createServer(async (request, response) => {
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' }).format();
   if (today !== day) { day = today; count = 0; dailyByAccount.clear(); }
   const accountCalls = dailyByAccount.get(access.account) ?? 0;
-  if (inFlight.has(access.account) || inFlight.size >= (publicByok ? 3 : 1) ||
-      count >= (publicByok ? 100 : 20) || accountCalls >= 20) {
+  if (inFlight.has(access.account) || inFlight.size >= (publicAccess ? 3 : 1)) {
+    return send(429, { error: 'AI가 답변을 준비 중이에요. 잠시 후 다시 시도해 주세요.' });
+  }
+  if (!reserveHosted && (count >= (publicByok ? 100 : 20) || accountCalls >= 20)) {
     return send(429, { error: '요청 한도에 도달했어요. 잠시 후 또는 내일 다시 시도해 주세요.' });
   }
 
   const casual = /^(?:안녕(?:하세요)?|반가워(?:요)?|고마워(?:요)?|잘 자(?:요)?|심심해(?:요)?|같이 놀자)[!.?\s]*$/.test(input.message);
   inFlight.add(access.account);
-  dailyByAccount.set(access.account, accountCalls + 1);
-  count++;
   try {
+    if (reserveHosted) {
+      const quota = await reserveHosted(access.account, today).catch(() => 'unavailable' as const);
+      if (quota === 'unavailable') return send(503, { error: 'AI 사용량을 확인할 수 없어 잠시 쉬어요. 날짜·날씨·계산은 계속 쓸 수 있어요.' });
+      if (quota === 'service-month') return send(429, { error: '이번 달 AI 한도를 모두 썼어요. 한국 시간으로 다음 달 1일에 다시 이용할 수 있어요.' });
+      if (quota === 'service-day' || quota === 'account-day') return send(429, {
+        error: quota === 'account-day' ? '오늘 내 AI 한도를 모두 썼어요. 한국 시간 자정 이후 다시 이용할 수 있어요.'
+          : '오늘 달북이 전체 AI 한도를 모두 썼어요. 한국 시간 자정 이후 다시 이용할 수 있어요.',
+      });
+    } else {
+      dailyByAccount.set(access.account, accountCalls + 1);
+      count++;
+    }
     const upstream = await fetch('https://api.openai.com/v1/responses', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (publicByok ? userKey : apiKey) },
@@ -166,7 +190,15 @@ const server = createServer(async (request, response) => {
       }),
       signal: AbortSignal.timeout(30_000),
     });
-    if (!upstream.ok) return send(502, { error: 'AI 답변을 가져오지 못했어요. OpenAI 키와 프로젝트의 사용량 한도를 확인해 주세요.' });
+    if (!upstream.ok) {
+      const code = (await upstream.json().catch(() => undefined))?.error?.code;
+      if (['insufficient_quota', 'billing_hard_limit_reached', 'api_key_spend_limit_exceeded', 'organization_usage_limit_exceeded'].includes(code)) {
+        return send(503, { error: publicByok
+          ? '내 OpenAI 사용량 한도에 도달했어요. 계정에서 잔액과 한도를 확인해 주세요.'
+          : '서비스의 AI 사용 예산이 소진됐어요. 운영자가 확인할 때까지 날짜·날씨·계산은 계속 쓸 수 있어요.' });
+      }
+      return send(502, { error: 'AI 답변을 가져오지 못했어요. 잠시 후 다시 시도해 주세요.' });
+    }
     const result = extract((await upstream.json()).output ?? []);
     if (!result.text || (!casual && !result.citations.length)) {
       return send(200, { text: '확인할 만한 출처를 찾지 못했어요. 질문 범위를 좁혀 다시 물어보거나 참고할 문서 이름을 알려주세요.', citations: [] });

@@ -68,15 +68,20 @@ Render에서 **Static Site**를 만들고 배포할 Git 저장소를 연결합�
 
 | Web Service 환경 변수 | 값 |
 |---|---|
-| `DALBUKI_PUBLIC_BYOK` | `true` |
+| `DALBUKI_PUBLIC_HOSTED` | `true` |
+| `DALBUKI_PUBLIC_BYOK` | `false` |
 | `GOOGLE_CLIENT_ID` | 달북이 주소를 승인된 JavaScript 원본에 등록한 Google 웹 클라이언트 ID |
 | `DALBUKI_WEB_ORIGIN` | `https://damachochi-ai.onrender.com` |
 | `OPENAI_MODEL` | 웹 검색 지원 모델 (예: `gpt-5.4-mini`) |
+| `OPENAI_API_KEY` | 운영자의 OpenAI 프로젝트 키 |
+| `DATABASE_URL` | 사용량 한도를 저장할 PostgreSQL 연결 주소 (같은 Render 리전이면 내부 연결 주소) |
 
-기존 Static Site에는 `NEXT_PUBLIC_DALBUKI_AI_URL`을 유지합니다. Google Auth Platform이 테스트 모드라면 Google의 테스트 사용자만 로그인할 수 있으므로, 공개 이용자에게 열 때는 Google Auth Platform의 게시 상태도 확인합니다. 앱의 **AI 연결 → Google 로그인 → 내 OpenAI API 키**에서 실제 대화를 시작합니다. 공개 모드는 운영자 OpenAI 키나 이메일 허용 목록을 사용하지 않습니다.
+기존 Static Site에는 `NEXT_PUBLIC_DALBUKI_AI_URL`을 유지합니다. 앱의 **AI 연결 → Google 로그인**에서 대화를 시작합니다. 본인 확인만 하는 Google 로그인과 Google Calendar 권한 승인은 별도입니다.
 
-이용자 OpenAI 키는 탭 메모리에만 두고 AI 요청 때 서버를 거쳐 OpenAI로 전송합니다. 서버가 키와 로그인 토큰을 기록하거나 저장하지 않습니다. 이번 연결의 최근 AI 대화 최대 3회가 다음 질문에 함께 전송됩니다. 공개 모드는 한국 날짜 기준 계정당 20회·서비스 전체 100회, 동시 요청 전체 3건으로 제한하며, 서버 재시작 시 메모리 카운터는 초기화됩니다.
+기본 요청 한도는 한국 시간 기준 계정당 하루 3회, 서비스 전체 하루 30회, 월 300회입니다. `DALBUKI_AI_ACCOUNT_DAILY_LIMIT`, `DALBUKI_AI_SERVICE_DAILY_LIMIT`, `DALBUKI_AI_SERVICE_MONTHLY_LIMIT`로 조정합니다. PostgreSQL에서 사용 가능 횟수를 먼저 차감하며, DB가 응답하지 않거나 한도를 다 쓰면 OpenAI를 호출하지 않습니다. 공급자 쪽 잔액이나 예산이 소진돼도 자동 재시도하지 않습니다.
 
-개인 전용으로 운영하려면 공개 모드를 끄고 `OPENAI_API_KEY`와 `DALBUKI_ALLOWED_GOOGLE_EMAILS`를 설정합니다. 기존 연결 키 방식은 두 Google 환경 변수를 설정하지 않은 경우에만 사용할 수 있습니다.
+요청 횟수 한도는 금액 한도와 별개입니다. 운영용 OpenAI 프로젝트의 결제 한도도 설정합니다. Render 무료 PostgreSQL은 생성 30일 후 만료되므로 지속 운영하려면 만료 전에 DB를 이전하거나 장기 보존 가능한 DB를 연결합니다.
 
-[OpenAI 시작 가이드](https://developers.openai.com/api/docs/quickstart) · [웹 검색과 출처](https://developers.openai.com/api/docs/guides/tools-web-search)
+운영자 부담 모드와 이용자 개인 키 공개 모드를 동시에 켤 수 없습니다. 개인 전용으로 운영하려면 두 공개 모드를 끄고 `OPENAI_API_KEY`와 `DALBUKI_ALLOWED_GOOGLE_EMAILS`를 설정합니다.
+
+[OpenAI 프로젝트 비용 한도](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform) · [Render 무료 DB 제한](https://render.com/docs/free#free-postgres)
