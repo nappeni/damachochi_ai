@@ -2,7 +2,10 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { createBackup, readBackup } from '../lib/backup';
-import { activities, lessons, profile, reply, type Activity, type Entry, type Journal, type Lesson } from '../lib/companion';
+import {
+  activities, defaultCompanionName, lessons, maximumCompanionNameLength, profile, reply,
+  type Activity, type Entry, type Journal, type Lesson,
+} from '../lib/companion';
 import { journalTransaction } from '../lib/storage';
 import Calendar from './calendar';
 
@@ -11,6 +14,7 @@ const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeS
 export default function Home() {
   const [journal, setJournal] = useState<Journal>();
   const [message, setMessage] = useState('');
+  const [nameDraft, setNameDraft] = useState<string>();
   const [lesson, setLesson] = useState<Lesson>('간결하게');
   const [editing, setEditing] = useState<string>();
   const [password, setPassword] = useState('');
@@ -38,6 +42,7 @@ export default function Home() {
   }, []);
 
   const entries = journal?.entries ?? [];
+  const companionName = journal?.companionName ?? defaultCompanionName;
   const current = profile(entries);
   const disabled = !journal || busy;
 
@@ -72,9 +77,21 @@ export default function Home() {
     if (!text || disabled) return;
     void perform(async () => {
       await save(previous => add(previous, {
-        kind: 'chat', text: `나: ${text}\n거북이: ${reply(text, profile(previous).personality)}`,
+        kind: 'chat', text: `나: ${text}\n${companionName}: ${reply(profile(previous).personality)}`,
       }), '대화를 저장했습니다.');
       setMessage('');
+    });
+  }
+
+  function rename(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const nextName = nameDraft?.trim();
+    if (disabled || !nextName || nextName.length > maximumCompanionNameLength) return;
+    void perform(async () => {
+      setJournal(await journalTransaction(previous => ({ ...previous, companionName: nextName })));
+      setPendingRestore(undefined);
+      setNameDraft(undefined);
+      setStatus(`이름을 ‘${nextName}’로 저장했어요.`);
     });
   }
 
@@ -122,6 +139,7 @@ export default function Home() {
     if (!pendingRestore) return;
     void perform(async () => {
       setJournal(await journalTransaction(() => pendingRestore));
+      setNameDraft(undefined);
       setPendingRestore(undefined);
       setStatus('백업으로 복원했습니다.');
     });
@@ -131,8 +149,25 @@ export default function Home() {
     <main>
       <header className="hero">
         <div className="avatar" aria-hidden="true">🐢</div>
-        <div><h1>나의 거북이 비서</h1><p>대화하고 함께 일하며 성장하는 로컬 비서</p></div>
+        <div>
+          <h1 className="break-all">{companionName}</h1>
+          <p>대화하고 함께 일하며 성장하는 나의 거북이 비서</p>
+          {nameDraft === undefined &&
+            <button type="button" className="secondary mt-2" disabled={disabled}
+              onClick={() => setNameDraft(companionName)}>이름 바꾸기</button>}
+        </div>
       </header>
+      {nameDraft !== undefined && (
+        <form className="card" onSubmit={rename}>
+          <label htmlFor="companion-name">거북이 이름</label>
+          <div className="row wrap">
+            <input id="companion-name" required maxLength={maximumCompanionNameLength} value={nameDraft}
+              onChange={event => setNameDraft(event.target.value)} />
+            <button disabled={disabled || !nameDraft.trim()}>이름 저장</button>
+            <button type="button" className="secondary" onClick={() => setNameDraft(undefined)}>취소</button>
+          </div>
+        </form>
+      )}
       <section className="card" aria-label="거북이 상태">
         <h2>현재 상태 <span>{busy ? '처리 중' : journal ? '대기' : '불러오는 중'}</span></h2>
         <dl className="profile">

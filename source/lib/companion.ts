@@ -17,7 +17,9 @@ export type Entry = {
   value?: Lesson | Activity;
   undone?: boolean;
 };
-export type Journal = { version: 1; entries: Entry[] };
+export const defaultCompanionName = '달북이';
+export const maximumCompanionNameLength = 24;
+export type Journal = { version: 1; entries: Entry[]; companionName?: string };
 export const emptyJournal: Journal = { version: 1, entries: [] };
 
 export function profile(entries: Entry[]) {
@@ -40,11 +42,11 @@ export function profile(entries: Entry[]) {
   };
 }
 
-export function reply(message: string, personality: string) {
-  if (personality === '간결하게') return '알겠어요. 함께 정리해 봐요.';
-  if (personality === '결론부터') return '결론부터 말할게요. 먼저 가장 중요한 일 하나를 정해 봐요.';
-  if (personality === '차분하게') return '천천히 하나씩 살펴볼까요? 준비되면 다음 이야기를 들려줘요.';
-  return `“${message}” 이야기를 들었어요. 오늘은 어떤 일을 함께 해볼까요?`;
+export function reply(personality: string) {
+  if (personality === '간결하게') return '좋아요! 같이 정리해 봐요.';
+  if (personality === '결론부터') return '가장 중요한 일 하나부터 같이 정리해 봐요.';
+  if (personality === '차분하게') return '천천히 하나씩 살펴볼까요? 편할 때 더 들려줘요.';
+  return '좋아요! 어떤 일부터 같이 해볼까요?';
 }
 
 export function validateJournal(value: unknown): Journal {
@@ -52,6 +54,11 @@ export function validateJournal(value: unknown): Journal {
   const journal = value as Journal;
   if (journal.version !== 1 || !Array.isArray(journal.entries) || journal.entries.length > 20_000) {
     throw new Error('지원하지 않는 백업입니다.');
+  }
+  if (journal.companionName !== undefined &&
+      (typeof journal.companionName !== 'string' || !journal.companionName.trim() ||
+        journal.companionName.length > maximumCompanionNameLength)) {
+    throw new Error('백업에 저장된 캐릭터 이름이 올바르지 않습니다.');
   }
   const ids = new Set<string>();
   for (const entry of journal.entries) {
