@@ -123,10 +123,13 @@ function extract(output: Output[]) {
 }
 
 const planningRequest = /(?:내|제|제가|내가)\s*(?:업무|할\s*일|일정|스케줄).*?(?:정리|계획|관리|짜|잡아)/s;
+const casualGreeting = /^(?:안녕(?:하세요)?|(?:만나서)?반가워(?:요)?|고마워(?:요)?|잘자(?:요)?|같이놀자|오늘은여기까지)[!.?…~ㅋㅎ]*$/;
+const personalState = /^(?:(?:아|나(?:는|도)?|저(?:는|도)?|지금(?:은|도)?|오늘(?:은|도)?|일단|그냥|너무|좀|조금|진짜|많이)){0,6}(?:졸려|졸리다|졸립니다|잠(?:이)?와|잠(?:이)?온다|피곤해|피곤하다|심심해|배고파|지쳤어|힘들어|기분(?:이)?좋아)(?:요)?[!.?…~ㅋㅎ]*$/;
+
 function needsSearch(message: string, history: Turn[]) {
-  const casual = /^(?:안녕(?:하세요)?|(?:만나서\s*)?반가워(?:요)?|고마워(?:요)?|잘 자(?:요)?|심심해(?:요)?|같이 놀자)[!.?\s]*$/;
-  if (casual.test(message)) return false;
   if (/(?:출처|근거|공식|최신|검색|조사)/.test(message)) return true;
+  const compact = message.replace(/[\s,]/g, '');
+  if (casualGreeting.test(compact) || personalState.test(compact)) return false;
   if (planningRequest.test(message)) return false;
   const previous = history.findLast(turn => turn.role === 'user')?.content ?? '';
   return !(/^(?:가능해(?:요)?|돼(?:요)?|해\s*줘|그렇게\s*해\s*줘)[!.?\s]*$/.test(message) &&
@@ -207,7 +210,8 @@ const server = createServer(async (request, response) => {
       body: JSON.stringify({
         model, store: false, max_output_tokens: 1200,
         instructions: instructions + '\n사용자가 선호하는 답변 방식: ' + input.preference +
-          (search ? '\n답변 전에 웹에서 근거를 확인하세요.' : '\n외부 사실을 단정하지 말고 인사나 사용자의 업무 정리에 답하세요.'),
+          (search ? '\n답변 전에 웹에서 근거를 확인하세요.'
+            : '\n외부 사실을 단정하지 마세요. 상태나 감정을 말하면 짧게 받아주고, 업무 정리를 요청하면 함께 정리하세요.'),
         input: [...input.history.map(turn => turn.role === 'assistant' ? { ...turn, phase: 'final_answer' } : turn),
           { role: 'user', content: input.message }],
         ...(search ? { tools: [{ type: 'web_search', search_context_size: 'low' }], tool_choice: 'required', max_tool_calls: 1 } : {}),
