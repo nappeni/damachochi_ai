@@ -78,6 +78,12 @@ OAuth 동의 화면에는 `openid`, `calendar.app.created`, `calendar.calendarli
 
 기존 Static Site에는 `NEXT_PUBLIC_DALBUKI_AI_URL`을 유지합니다. 운영자 부담 모드에서는 첫 화면에서 **Google 계정으로 로그인**하면 달북이 AI가 자동으로 연결됩니다. Google Calendar를 사용할 때는 캘린더 권한을 별도로 승인합니다.
 
+## Google 문서 만들기
+
+- 같은 Google Cloud 프로젝트에서 Google Drive API와 OAuth 범위 `https://www.googleapis.com/auth/drive.file`을 설정합니다. 달북이는 로그인한 계정과 연결한 Drive 계정이 일치하는지 확인합니다.
+- 기존 Drive 폴더를 고르는 기능은 Google Picker API가 필요합니다. Static Site에 HTTP 리퍼러 및 Google Picker API 제한을 적용한 브라우저 키 `NEXT_PUBLIC_GOOGLE_PICKER_API_KEY`와 Cloud 프로젝트 번호 `NEXT_PUBLIC_GOOGLE_CLOUD_PROJECT_NUMBER`를 설정합니다.
+- “구글 문서로 회의 안건 작성해줘”처럼 요청하면 채팅에서 제목·본문과 저장 위치를 확인합니다. 폴더를 고르지 않으면 내 드라이브 최상위에 저장합니다. 새 문서 생성 경로는 Drive의 Google Docs 형식 변환을 사용합니다.
+
 기본 요청 한도는 한국 시간 기준 계정당 하루 3회, 서비스 전체 하루 30회, 월 300회입니다. `DALBUKI_AI_ACCOUNT_DAILY_LIMIT`, `DALBUKI_AI_SERVICE_DAILY_LIMIT`, `DALBUKI_AI_SERVICE_MONTHLY_LIMIT`로 조정합니다. PostgreSQL에서 사용 가능 횟수를 먼저 차감하며, DB가 응답하지 않거나 한도를 다 쓰면 OpenAI를 호출하지 않습니다. 공급자 쪽 잔액이나 예산이 소진돼도 자동 재시도하지 않습니다.
 
 요청 횟수 한도는 금액 한도와 별개입니다. 운영용 OpenAI 프로젝트의 결제 한도도 설정합니다. Render 무료 PostgreSQL은 생성 30일 후 만료되므로 지속 운영하려면 만료 전에 DB를 이전하거나 장기 보존 가능한 DB를 연결합니다.

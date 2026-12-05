@@ -10,6 +10,7 @@ import {
 import { adoptGuestJournal, hasCompanion, journalTransaction } from '../lib/storage';
 import { calculationAnswer, exchangeAnswer, parseConversion, todayAnswer, weatherAnswer, weatherLocation } from '../lib/quick-answers';
 import Calendar from './calendar';
+import GoogleDocument from './google-document';
 import PlaceSearch from './place-search';
 import Turtle from './turtle';
 import GoogleSignIn from './google-sign-in';
@@ -43,14 +44,14 @@ function conversationParts(entry: Entry) {
   return { question: sent.replace(/^나: /, ''), answer: response.join('\n').replace(/^[^:\n]+: /, '') };
 }
 
-async function askAI(key: string, providerKey: string, message: string, history: AiTurn[], preference: string) {
+async function askAI(key: string, providerKey: string, message: string, history: AiTurn[], preference: string, mode?: 'document-create') {
   const response = await fetch(aiService + '/chat', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json', Authorization: 'Bearer ' + key,
       ...(providerKey ? { 'X-OpenAI-Key': providerKey } : {}),
     },
-    body: JSON.stringify({ message, history, preference }),
+    body: JSON.stringify({ message, history, preference, mode }),
     signal: AbortSignal.timeout(85_000),
   });
   const result = await response.json();
@@ -626,6 +627,14 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
                 googleLoadError={managedGoogle?.googleLoadError ?? googleLoadError}
                 request={tool?.kind === 'calendar' ? tool : undefined} credential={session?.credential} />
             </div>
+            {tool?.kind === 'document' && <GoogleDocument key={tool.instruction} instruction={tool.instruction}
+              credential={session?.credential} scope={storageScope}
+              clientId={aiMode?.mode === 'google' ? aiMode.clientId : calendarClient}
+              googleReady={managedGoogle?.googleReady ?? googleReady}
+              draftDocument={async prompt => {
+                if (!session || !aiService) throw new Error('Google 로그인과 AI 연결을 확인해 주세요.');
+                return (await askAI(session.credential, '', prompt, [], current.personality, 'document-create')).text;
+              }} />}
             {tool?.kind === 'place' && <PlaceSearch initialQuery={tool.query} nearby={tool.nearby} />}
             {tool?.kind === 'backup' && <section className="chat-tool-controls" aria-label="암호화 백업 및 복원">
               <label htmlFor="backup-password">백업 암호</label>
