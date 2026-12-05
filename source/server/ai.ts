@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { OAuth2Client } from 'google-auth-library';
 import { hostedLimits, openHostedQuota } from './hosted-quota.ts';
 import { cleanAssistantOutput } from '../lib/assistant-output.ts';
+import { journalSnapshot, validateJournal } from '../lib/companion.ts';
 
 const secret = process.env.DALBUKI_ACCESS_KEY ?? '';
 const apiKey = process.env.OPENAI_API_KEY;
@@ -72,21 +73,26 @@ const inFlight = new Set<string>();
 const dailyByAccount = new Map<string, number>();
 let day = '';
 let count = 0;
-const reserveHosted = publicHosted && databaseUrl
+const hostedStorage = publicHosted && databaseUrl
   ? await openHostedQuota(databaseUrl, hostedLimits(process.env)).catch(() => {
     throw new Error('Could not initialize the hosted AI quota database. Check DATABASE_URL and permissions.');
   }) : undefined;
+const reserveHosted = hostedStorage?.reserve;
 
-async function readInput(request: IncomingMessage) {
+async function readJson(request: IncomingMessage, limit: number) {
   if (request.headers['content-type']?.split(';')[0] !== 'application/json') throw new Error();
   const body: Buffer[] = [];
   let size = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > 16_384) throw new Error();
+    if (size > limit) throw new Error();
     body.push(chunk);
   }
-  const data = JSON.parse(Buffer.concat(body).toString('utf8'));
+  return JSON.parse(Buffer.concat(body).toString('utf8'));
+}
+
+async function readInput(request: IncomingMessage) {
+  const data = await readJson(request, 16_384);
   if (typeof data.message !== 'string' || !data.message.trim() || data.message.length > 1000 ||
       !Array.isArray(data.history) || data.history.length > 6) throw new Error();
   const history: Turn[] = data.history.map((turn: Turn) => {
@@ -153,7 +159,9 @@ const server = createServer(async (request, response) => {
     return send(200, googleClientId
       ? { mode: 'google', clientId: googleClientId, byok: publicByok, hosted: publicHosted } : { mode: 'key' });
   }
-  if (request.url !== '/chat' && request.url !== '/connect') return send(404, { error: '요청 주소를 확인해 주세요.' });
+  if (request.url !== '/chat' && request.url !== '/connect' && request.url !== '/journal') {
+    return send(404, { error: '요청 주소를 확인해 주세요.' });
+  }
   if (!sameOrigin) return send(403, { error: '연결 주소를 확인해 주세요.' });
   if (request.method === 'OPTIONS') {
     response.writeHead(204, {
@@ -171,6 +179,33 @@ const server = createServer(async (request, response) => {
     : 'AI 연결 키를 확인해 주세요.' });
   if (request.url === '/connect') {
     return send(200, { ok: true, account: digest('dalbuki-account:' + access.account).toString('hex') });
+  }
+  if (request.url === '/journal') {
+    if (!hostedStorage) return send(404, { error: '계정 동기화를 사용할 수 없어요.' });
+    let revision: number | undefined;
+    let journal: string | undefined;
+    try {
+      const data = await readJson(request, 5 * 1024 * 1024);
+      if (data.action === 'save') {
+        if (!Number.isInteger(data.revision) || data.revision < 0 || data.revision >= 2147483647) throw new Error();
+        if (data.revision === 0 && data.consent !== true) throw new Error();
+        journal = journalSnapshot(validateJournal(data.journal));
+        if (Buffer.byteLength(journal) > 5 * 1024 * 1024 - 1024) throw new Error();
+      } else if (data.action !== 'read') throw new Error();
+    } catch {
+      return send(400, { error: '기록 형식이나 크기를 확인해 주세요.' });
+    }
+    const account = digest('dalbuki-account:' + access.account).toString('hex');
+    try {
+      if (revision !== undefined && journal !== undefined) {
+        const saved = await hostedStorage.writeJournal(account, revision, journal);
+        return saved ? send(200, { revision: revision + 1, journal: JSON.parse(journal) }) : send(409, { conflict: true });
+      }
+      const record = await hostedStorage.readJournal(account);
+      return send(200, { record: record && { revision: record.revision, journal: JSON.parse(record.journal) } });
+    } catch {
+      return send(503, { error: '계정 기록에 연결하지 못했어요.' });
+    }
   }
   const userKey = request.headers['x-openai-key'];
   if (publicByok && (typeof userKey !== 'string' || !/^sk-[A-Za-z0-9_-]{16,509}$/.test(userKey))) {

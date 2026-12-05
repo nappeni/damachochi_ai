@@ -31,6 +31,17 @@ export const maximumCompanionNameLength = 24;
 export type Journal = { version: 1; entries: Entry[]; companionName?: string; metAt?: number };
 export const emptyJournal: Journal = { version: 1, entries: [] };
 
+export function journalSnapshot(journal: Journal) {
+  return JSON.stringify({
+    version: journal.version,
+    entries: journal.entries.map(({ id, at, kind, text, value, undone, citations }) => ({
+      id, at, kind, text, value, undone, citations: citations?.map(({ url, title, at }) => ({ url, title, at })),
+    })),
+    companionName: journal.companionName,
+    metAt: journal.metAt,
+  });
+}
+
 export function firstMeeting(journal: Journal) {
   return journal.metAt ?? journal.entries.reduce<number | undefined>(
     (earliest, entry) => earliest === undefined ? entry.at : Math.min(earliest, entry.at),

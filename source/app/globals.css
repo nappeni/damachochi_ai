@@ -10,6 +10,40 @@ main { max-width: 760px; margin: auto; padding: 28px 20px 38px; display: grid; g
 h1 { margin: 0; font-size: clamp(23px, 4vw, 34px); letter-spacing: -.045em; font-weight: 750; }
 .hero p, .hint { color: #536257; font-size: 14px; }
 .card { background: white; border: 1px solid #dce5da; border-radius: 16px; padding: 20px; min-width: 0; }
+.login-page {
+  max-width: none;
+  min-height: 100svh;
+  place-items: center;
+  padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
+  background: radial-gradient(ellipse at 50% 12%, #e4efde, transparent 66%), #f6f8f3;
+}
+.login-panel {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 40px;
+  width: min(100%, 400px);
+  min-height: 460px;
+  padding: 36px 24px;
+  text-align: center;
+  color: #1b3d2b;
+  background: #fff;
+  border: 1px solid #dce6d8;
+  border-radius: 32px;
+  box-shadow: 0 24px 70px -34px #24453266;
+}
+.login-brand { display: grid; justify-items: center; gap: 12px; }
+.login-logo { width: 104px; height: 104px; margin-bottom: 8px; }
+.login-brand h1 { font-size: clamp(38px, 8vw, 52px); line-height: 1; }
+.login-brand p { margin: 0; color: #465c4d; line-height: 1.6; }
+.login-actions { display: grid; justify-items: center; gap: 10px; width: 100%; min-height: 44px; }
+.login-actions p { margin: 0; font-size: 14px; }
+.sync-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: #536257; font-size: 13px; }
+.sync-note p { margin: 0; }
+@media (max-width: 480px) {
+  .login-panel { min-height: min(560px, 84svh); padding-inline: 12px; }
+  .login-page { padding-inline: 12px; }
+}
 h2, summary { font-size: 17px; font-weight: 700; }
 h2 { margin: 0 0 12px; }
 h2 span { font-size: 12px; font-weight: 500; color: #475b49; margin-left: 6px; }

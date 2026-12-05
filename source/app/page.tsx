@@ -15,6 +15,7 @@ import Turtle from './turtle';
 import GoogleSignIn from './google-sign-in';
 import { cleanAssistantOutput } from '../lib/assistant-output';
 import { chatTool, toolIntro, type ChatTool } from '../lib/chat-tools';
+import { useJournalSync } from './use-journal-sync';
 
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 const aiService = process.env.NEXT_PUBLIC_DALBUKI_AI_URL?.replace(/\/$/, '');
@@ -116,9 +117,27 @@ export default function Home() {
     {session ? <DalbukiChat key={session.scope} initialMode={mode} session={session}
       managedGoogle={{ googleReady, googleLoadError }}
       onSignOut={message => { setSession(undefined); setLoginError(message ?? ''); }} />
-      : <main>
-        <section className="card" aria-label="달북이 로그인">
-          <div className="hero"><Turtle size={26} /><div><h1>달북이</h1><p>Google로 로그인하면 달북이와 바로 대화할 수 있어요.</p></div></div>
+      : <main className="login-page">
+        <section className="login-panel" aria-label="달북이 로그인">
+          <div className="login-brand">
+            <svg className="login-logo" viewBox="0 0 96 96" aria-hidden="true">
+              <rect width="96" height="96" rx="29" fill="#dcebd7" />
+              <path d="M60 16a13 13 0 1 0 14 18 13 13 0 0 1-14-18Z" fill="#e7af51" />
+              <path d="M73 23v8m-4-4h8" stroke="#976829" strokeWidth="1.5" strokeLinecap="round" />
+              <ellipse cx="49" cy="72" rx="29" ry="5" fill="#c8ddc2" />
+              <ellipse cx="41" cy="66" rx="8" ry="7" fill="#6f9b61" />
+              <ellipse cx="65" cy="66" rx="8" ry="7" fill="#6f9b61" />
+              <path d="M32 63a22 22 0 0 1 44 0c0 4-44 4-44 0Z" fill="#285b43" />
+              <path d="m44 52 9-6 10 6-4 9H48Z" fill="#75a26a" />
+              <path d="M34 64h40" stroke="#f1cc82" strokeWidth="3" strokeLinecap="round" />
+              <circle cx="31" cy="60" r="12" fill="#a8cb83" />
+              <circle cx="27" cy="57" r="1.8" fill="#203a2c" />
+              <path d="M25 63q3 3 6 0" fill="none" stroke="#315841" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+            <h1>달북이</h1>
+            <p>Google 계정으로 로그인하고<br />달북이와 이야기를 시작해요.</p>
+          </div>
+          <div className="login-actions">
           {checking && <p role="status">달북이 서버에 연결하고 있어요.</p>}
           {hosted && !googleLoadError &&
             <GoogleSignIn clientId={mode.clientId} ready={googleReady} disabled={signingIn} onCredential={signIn} />}
@@ -127,6 +146,7 @@ export default function Home() {
           {!mode && !checking && <button onClick={() => {
             setChecking(true); setLoginError(''); setRetry(value => value + 1);
           }}>다시 연결</button>}
+          </div>
         </section>
       </main>}
   </>;
@@ -167,6 +187,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
   const [tool, setTool] = useState<ChatTool>();
   const [guestAvailable, setGuestAvailable] = useState(false);
   const storageScope = session?.scope ?? 'current';
+  const sync = useJournalSync(aiService, session?.credential, storageScope, journal, setJournal);
   const needsProviderKey = aiMode?.mode === 'google' && aiMode.byok;
   const aiConnected = Boolean(aiKey && (!needsProviderKey || providerKey));
 
@@ -225,7 +246,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
   const metAt = journal && firstMeeting(journal);
   const age = growth(metAt, now);
   const current = profile(journal ?? emptyJournal, now);
-  const disabled = !journal || busy;
+  const disabled = !journal || busy || Boolean(session && sync.status === 'checking');
   const activityDisabled = disabled || metAt === undefined;
 
   async function perform(operation: () => Promise<void>) {
@@ -688,6 +709,25 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
               </div>
             </form>}
         </div>}
+        {session && sync.status === 'consent' && (
+          <div className="sync-note">
+            <p>다른 기기에서 이어 쓸까요? 동기화를 켜면 대화, 성장 기록과 캐릭터 설정이 계정별로 서버에 저장돼요.</p>
+            <button type="button" className="secondary" onClick={sync.enable}>동기화 켜기</button>
+          </div>
+        )}
+        {session && sync.status !== 'consent' && (
+          <div className="sync-note" role="status">
+            {sync.status === 'checking' && '계정 기록을 확인하고 있어요.'}
+            {sync.status === 'saved' && '계정 기록 동기화됨'}
+            {sync.status === 'conflict' && '다른 기기의 기록과 달라 이 기기의 변경을 별도로 보관했어요.'}
+            {sync.status === 'expired' && '기록을 동기화하려면 Google에 다시 로그인해 주세요.'}
+            {sync.status === 'limit' && '서버에 저장할 수 있는 기록 크기나 형식을 확인해 주세요.'}
+            {sync.status === 'unavailable' && <>
+              <span>기록은 이 기기에 저장돼요. 서버에 다시 연결할게요.</span>
+              <button type="button" className="secondary" onClick={sync.retry}>다시 확인</button>
+            </>}
+          </div>
+        )}
         <form className="composer" onSubmit={send}>
           <label htmlFor="message" className="sr-only">거북이에게 할 말</label>
           <div className="row">

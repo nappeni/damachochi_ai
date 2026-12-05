@@ -30,7 +30,15 @@ export async function openHostedQuota(connectionString: string, limits: Limits) 
     )
   `);
 
-  return async function reserve(account: string, day: string): Promise<QuotaResult> {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS dalbuki_journal (
+      account text PRIMARY KEY,
+      revision integer NOT NULL,
+      journal text NOT NULL
+    )
+  `);
+
+  async function reserve(account: string, day: string): Promise<QuotaResult> {
     const hashedAccount = createHash('sha256').update(account).digest('hex');
     const buckets = [
       ['service-month', 'month:' + day.slice(0, 7), limits.serviceMonth],
@@ -61,5 +69,27 @@ export async function openHostedQuota(connectionString: string, limits: Limits) 
     } finally {
       client.release(discard);
     }
-  };
+  }
+
+  async function readJournal(account: string) {
+    const result = await pool.query<{ revision: number; journal: string }>(
+      'SELECT revision, journal FROM dalbuki_journal WHERE account = $1', [account],
+    );
+    return result.rows[0] ?? null;
+  }
+
+  async function writeJournal(account: string, revision: number, journal: string) {
+    const result = revision === 0
+      ? await pool.query(
+        'INSERT INTO dalbuki_journal (account, revision, journal) VALUES ($1, 1, $2) ON CONFLICT (account) DO NOTHING',
+        [account, journal],
+      )
+      : await pool.query(
+        'UPDATE dalbuki_journal SET revision = revision + 1, journal = $3 WHERE account = $1 AND revision = $2',
+        [account, revision, journal],
+      );
+    return result.rowCount === 1;
+  }
+
+  return { reserve, readJournal, writeJournal };
 }
