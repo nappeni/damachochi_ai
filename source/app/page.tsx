@@ -624,7 +624,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
             <div hidden={tool?.kind !== 'calendar'}>
               <Calendar googleReady={managedGoogle?.googleReady ?? googleReady}
                 googleLoadError={managedGoogle?.googleLoadError ?? googleLoadError}
-                request={tool?.kind === 'calendar' ? tool : undefined} />
+                request={tool?.kind === 'calendar' ? tool : undefined} credential={session?.credential} />
             </div>
             {tool?.kind === 'place' && <PlaceSearch initialQuery={tool.query} nearby={tool.nearby} />}
             {tool?.kind === 'backup' && <section className="chat-tool-controls" aria-label="암호화 백업 및 복원">

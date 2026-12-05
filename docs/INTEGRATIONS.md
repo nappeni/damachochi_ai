@@ -5,7 +5,7 @@
 OpenAI API: 범용 대화, 업무 계획, 문서, 웹 검색 대체, 이미지/STT 후보. ChatGPT 구독과 API 과금은 별개.
 Perplexity API: 일반/심층 조사, 출처 URL 저장. API 미등록/인증 오류/크레딧 부족/호출 제한/장애 시 사용자 허용 및 비용 한도 내 OpenAI 웹 검색으로 전환. 잔액 조회 미지원 시 오류 응답 사용. 둘 다 실패하면 기존 자료 분석 또는 수동 조사 안내. 검색 없이 최신 정보를 조사했다고 주장하지 않는다.
 ## 외부 계정
-- Google Calendar: 현재 `calendar.app.created`로 전용 캘린더를 지원한다. 다음 단계에서 캘린더 목록 읽기(`calendar.calendarlist.readonly`)와 일정 편집 권한을 목적별로 요청한다. 본인 소유 캘린더에 한정할 수 있는지 `calendar.events.owned`부터 검증하고, 공유 캘린더 쓰기 지원은 별도로 검토한다. [Google Calendar 권한](https://developers.google.com/workspace/calendar/api/auth)
+- Google Calendar: 채팅에서 캘린더를 처음 연결할 때 목록 읽기(`calendar.calendarlist.readonly`), 본인 소유 일정 관리(`calendar.events.owned`), 새 캘린더 생성(`calendar.app.created`)과 계정 확인(`openid`) 권한을 요청한다. 반복 일정은 선택한 회차만 바꾼다. 수정·삭제에 `If-Match`를 적용해 확인 이후 바뀐 일정을 보호한다. 공유 캘린더 쓰기는 후속 검토 대상이다. [Google Calendar 권한](https://developers.google.com/workspace/calendar/api/auth) · [일정 버전 검사](https://developers.google.com/workspace/calendar/api/guides/version-resources)
 - Google Docs·Drive: `drive.file`과 Google Picker를 우선 검증한다. 앱이 생성했거나 사용자가 선택한 파일에 접근한다. 새 문서는 Drive에서 선택한 폴더 또는 내 드라이브 최상위에 만들고 Docs API로 내용을 쓴다. [Google Docs 권한](https://developers.google.com/workspace/docs/api/auth) · [Google Drive 폴더](https://developers.google.com/workspace/drive/api/guides/folder)
 - Figma: REST 읽기/분석 우선. 쓰기는 Plugin API 또는 지원 MCP 등 별도 검증. 일반 REST로 자유로운 디자인 편집을 가정하지 않는다.
 - Instagram: 공식 API, 지원되는 프로페셔널 계정, 권한 검수 확인. 계정별 콘텐츠 스타일, 미리보기 및 승인, 게시 결과 ID 확인. 이미지 전달 방식 검증. 예약은 후속 단계.

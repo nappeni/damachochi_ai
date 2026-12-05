@@ -1,5 +1,5 @@
 export type ChatTool =
-  | { kind: 'calendar'; action: 'view' | 'add'; period: 'week' | 'month' }
+  | { kind: 'calendar'; action: 'view' | 'add' | 'edit' | 'delete'; period: 'week' | 'month' }
   | { kind: 'place'; query: string; nearby: boolean }
   | { kind: 'backup'; action: 'export' | 'restore' }
   | { kind: 'growth'; action: 'name' | 'teach' | 'history' };
@@ -15,6 +15,8 @@ export function chatTool(message: string): ChatTool | undefined {
   if (/성장\s*(?:기록|이력|상태)|(?:너|달북이)(?:의|가)?\s*(?:취미|직업)/.test(text)) {
     return { kind: 'growth', action: 'history' };
   }
+  if (/일정.*(?:삭제|지워|취소해)/.test(text)) return { kind: 'calendar', action: 'delete', period: 'week' };
+  if (/일정.*(?:수정|변경|바꿔|옮겨)/.test(text)) return { kind: 'calendar', action: 'edit', period: 'week' };
   if (/(?:캘린더|일정).*(?:추가|등록|넣어)/.test(text)) return { kind: 'calendar', action: 'add', period: 'week' };
   if (/^(?:구글\s*)?캘린더[?!.\s]*$|(?:이번\s*주|이번\s*달|주간|월간|캘린더|일정).*?(?:일정|보여|알려|확인|조회)/.test(text)) {
     return { kind: 'calendar', action: 'view', period: /이번\s*달|월간/.test(text) ? 'month' : 'week' };
@@ -29,7 +31,11 @@ export function chatTool(message: string): ChatTool | undefined {
 
 export function toolIntro(tool: ChatTool) {
   switch (tool.kind) {
-    case 'calendar': return tool.action === 'add' ? '일정 내용을 적어 주세요. 확인한 뒤 등록할 수 있어요.' : 'Google 캘린더에서 일정을 확인해요.';
+    case 'calendar':
+      if (tool.action === 'add') return '기존 캘린더에 넣을까요, 새 캘린더를 만들까요?';
+      if (tool.action === 'edit') return '캘린더에서 바꿀 일정을 골라 주세요.';
+      if (tool.action === 'delete') return '캘린더에서 지울 일정을 골라 주세요.';
+      return 'Google 캘린더에서 일정을 확인해요.';
     case 'place': return tool.nearby ? '가까운 곳을 찾으려면 아래에서 위치 사용을 허용해 주세요.' : '카카오맵에서 찾아볼게요. 검색어를 확인하고 검색을 눌러 주세요.';
     case 'backup': return tool.action === 'restore' ? '백업 파일과 암호를 선택해 주세요. 현재 기록을 교체하기 전에 한 번 더 확인해요.' : '백업에 사용할 암호를 정하면 지금 기록을 내려받을 수 있어요.';
     case 'growth': return tool.action === 'name' ? '새 이름을 적어 주세요.' : tool.action === 'teach' ? '원하는 답변 방식이나 함께한 활동을 골라 주세요.' : '지금까지 함께한 기록이에요.';

@@ -8,7 +8,6 @@ import {
 } from '../lib/google-calendar';
 
 const clientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
-const storageKey = 'turtle:google-calendar:' + clientId;
 const dateFormat = new Intl.DateTimeFormat('ko-KR', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: calendarZone,
 });
@@ -16,15 +15,21 @@ const displayDate = (value: GoogleEvent['start']) =>
   value?.dateTime ? dateFormat.format(new Date(value.dateTime)) : value?.date ?? '';
 const oauth = () => (window as Window & { google?: { accounts: { oauth2: OAuthClient } } }).google?.accounts.oauth2;
 
-type Draft = { id: string; summary: string; start: string; end: string };
+type Draft = { id: string; summary: string; start: string; end: string; allDay: boolean };
 type Session = { token: string; expiresAt: number };
 
-export default function Calendar({ googleReady, googleLoadError, request }: {
+export default function Calendar({ googleReady, googleLoadError, request, credential }: {
   googleReady: boolean; googleLoadError: boolean; request?: Extract<ChatTool, { kind: 'calendar' }>;
+  credential?: string;
 }) {
   const [session, setSession] = useState<Session>();
   const [calendar, setCalendar] = useState<GoogleCalendar>();
+  const [calendars, setCalendars] = useState<GoogleCalendar[]>([]);
+  const [destination, setDestination] = useState<'existing' | 'new'>();
+  const [newName, setNewName] = useState(calendarName);
+  const [target, setTarget] = useState<GoogleEvent>();
   const [events, setEvents] = useState<GoogleEvent[]>([]);
+  const [loadedRange, setLoadedRange] = useState('');
   const [period, setPeriod] = useState<'week' | 'month'>('week');
   const [offset, setOffset] = useState(0);
   const [refresh, setRefresh] = useState(0);
@@ -32,30 +37,41 @@ export default function Calendar({ googleReady, googleLoadError, request }: {
   const [start, setStart] = useState('');
   const [end, setEnd] = useState('');
   const [draft, setDraft] = useState<Draft>();
-  const [recoverId, setRecoverId] = useState('');
   const [createUncertain, setCreateUncertain] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const range = dateRange(period, offset);
+  const rangeKey = JSON.stringify([calendar?.id, range.timeMin, range.timeMax, refresh]);
+  const action = request?.action ?? 'view';
+  const allDay = Boolean(target?.start?.date);
 
   useEffect(() => {
     if (!request) return;
     setPeriod(request.period);
     setOffset(0);
     setDraft(undefined);
+    setTarget(undefined);
+    setDestination(undefined);
+    setTitle('');
+    setStart('');
+    setEnd('');
+    setNotice('');
+    setError('');
   }, [request]);
 
   function disconnect() {
     setSession(undefined);
     setCalendar(undefined);
+    setCalendars([]);
     setEvents([]);
     setDraft(undefined);
     setTitle('');
     setStart('');
     setEnd('');
-    setRecoverId('');
+    setTarget(undefined);
+    setDestination(undefined);
   }
 
   useEffect(() => {
@@ -89,6 +105,7 @@ export default function Calendar({ googleReady, googleLoadError, request }: {
           params.set('pageToken', response.nextPageToken);
         } while (active);
         setEvents(results);
+        setLoadedRange(rangeKey);
       } catch (reason) {
         if (!active) return;
         if (reason instanceof CalendarError && reason.status === 401) disconnect();
@@ -99,15 +116,19 @@ export default function Calendar({ googleReady, googleLoadError, request }: {
     };
     void load();
     return () => { active = false; };
-  }, [calendar, session, range.timeMin, range.timeMax, refresh]);
+  }, [calendar, session, range.timeMin, range.timeMax, rangeKey]);
 
-  async function attach(token: string, id: string) {
-    const result = await calendarRequest<GoogleCalendar>(token, calendarPath(id));
-    if (result.summary !== calendarName) throw new Error(`‘${calendarName}’ 캘린더 ID를 입력해 주세요.`);
-    localStorage.setItem(storageKey, result.id);
-    setCreateUncertain(false);
-    setCalendar(result);
-    setDraft(undefined);
+  async function listCalendars(token: string) {
+    const params = new URLSearchParams({ minAccessRole: 'owner', maxResults: '250' });
+    const list: GoogleCalendar[] = [];
+    do {
+      const result = await calendarRequest<{ items?: GoogleCalendar[]; nextPageToken?: string }>(
+        token, '/users/me/calendarList?' + params,
+      );
+      list.push(...(result.items ?? []).filter(item => item.accessRole === 'owner'));
+      if (!result.nextPageToken) return list;
+      params.set('pageToken', result.nextPageToken);
+    } while (true);
   }
 
   async function perform(action: () => Promise<void>) {
@@ -129,22 +150,34 @@ export default function Calendar({ googleReady, googleLoadError, request }: {
     if (!google || !clientId) return;
     setError('');
     try {
+      const subject = credential
+        ? (JSON.parse(atob(credential.split('.')[1].replaceAll('-', '+').replaceAll('_', '/'))) as { sub: string }).sub
+        : undefined;
       google.initTokenClient({
         client_id: clientId,
+        login_hint: subject,
         scope: calendarScope,
         include_granted_scopes: false,
         error_callback: () => setError('Google 창이 닫혔거나 차단되었습니다. 다시 시도해 주세요.'),
         callback: response => {
           const token = response.access_token;
-          if (response.error || !token || !google.hasGrantedAllScopes(response, calendarScope)) {
-            setError('전용 캘린더 권한을 허용한 뒤 다시 연결해 주세요.');
+          if (response.error || !token || !google.hasGrantedAllScopes(response, ...calendarScope.split(' '))) {
+            setError('캘린더 권한을 허용한 뒤 다시 연결해 주세요.');
             return;
           }
           void perform(async () => {
+            if (subject) {
+              const identity = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+                headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(15_000),
+              });
+              if (!identity.ok || (await identity.json()).sub !== subject) {
+                throw new Error('달북이에 로그인한 Google 계정으로 캘린더를 연결해 주세요.');
+              }
+            }
+            const list = await listCalendars(token);
+            setCalendars(list);
             setSession({ token, expiresAt: Date.now() + (Number(response.expires_in) || 3600) * 1000 });
-            const saved = localStorage.getItem(storageKey);
-            setCreateUncertain(saved === 'pending');
-            if (saved && saved !== 'pending') await attach(token, saved);
+            setCalendar(list.find(item => item.summary === calendarName) ?? list.find(item => item.primary) ?? list[0]);
           });
         },
       }).requestAccessToken({ prompt: 'select_account' });
@@ -154,25 +187,24 @@ export default function Calendar({ googleReady, googleLoadError, request }: {
   }
 
   function createCalendar() {
-    if (!session || createUncertain) return;
+    if (!session || busy || createUncertain || !newName.trim()) return;
     void perform(async () => {
-      localStorage.setItem(storageKey, 'pending');
       setCreateUncertain(true);
       try {
         const created = await calendarRequest<GoogleCalendar>(session.token, '/calendars', {
-          summary: calendarName, timeZone: calendarZone,
+          summary: newName.trim(), timeZone: calendarZone,
         });
-        localStorage.setItem(storageKey, created.id);
+        setCalendars(previous => [...previous.filter(item => item.id !== created.id), created]);
         setCreateUncertain(false);
         setCalendar(created);
-        setNotice('전용 캘린더를 만들었습니다.');
+        setDestination('existing');
+        setNotice('캘린더를 만들었어요. 등록할 일정 내용을 확인해 주세요.');
       } catch (reason) {
         if (reason instanceof CalendarError && [400, 401, 403, 429].includes(reason.status)) {
-          localStorage.removeItem(storageKey);
           setCreateUncertain(false);
           throw reason;
         }
-        throw new Error('생성 결과를 확인하지 못했습니다. Google Calendar에 생성됐는지 확인하고 캘린더 ID를 연결해 주세요.');
+        throw new Error('캘린더 생성 결과가 불확실해요. 기존 캘린더 목록을 새로고침해 확인해 주세요.');
       }
     });
   }
@@ -181,17 +213,17 @@ export default function Calendar({ googleReady, googleLoadError, request }: {
     event.preventDefault();
     setError('');
     setNotice('');
-    const first = start + ':00+09:00';
-    const last = end + ':00+09:00';
+    const first = allDay ? start : start + ':00+09:00';
+    const last = allDay ? end : end + ':00+09:00';
     if (!title.trim() || !Number.isFinite(Date.parse(first)) || !(Date.parse(last) > Date.parse(first))) {
       setError('제목과 시작·종료 시간을 확인해 주세요.');
       return;
     }
-    setDraft({ id: crypto.randomUUID().replaceAll('-', ''), summary: title.trim(), start: first, end: last });
+    setDraft({ id: crypto.randomUUID().replaceAll('-', ''), summary: title.trim(), start: first, end: last, allDay });
   }
 
   function addEvent() {
-    if (!session || !calendar || !draft) return;
+    if (!session || !calendar || !draft || busy) return;
     const path = calendarPath(calendar.id) + '/events';
     void perform(async () => {
       try {
@@ -216,72 +248,141 @@ export default function Calendar({ googleReady, googleLoadError, request }: {
     });
   }
 
+  function selectEvent(event: GoogleEvent) {
+    setTarget(event);
+    setDraft(undefined);
+    setTitle(event.summary ?? '');
+    const toInput = (value: GoogleEvent['start']) => value?.date ??
+      (value?.dateTime ? new Date(Date.parse(value.dateTime) + 9 * 3600_000).toISOString().slice(0, 16) : '');
+    setStart(toInput(event.start));
+    setEnd(toInput(event.end));
+    setError('');
+  }
+
+  function changeEvent() {
+    if (!session || !calendar || !target?.etag || busy || (action !== 'delete' && !draft)) return;
+    const removing = action === 'delete';
+    const path = calendarPath(calendar.id) + '/events/' + encodeURIComponent(target.id);
+    const time = (value: string) => draft?.allDay ? { date: value } : { dateTime: value, timeZone: calendarZone };
+    const body = removing || !draft ? undefined : {
+      summary: draft.summary, start: time(draft.start), end: time(draft.end),
+    };
+    void perform(async () => {
+      try {
+        await calendarRequest(session.token, path, body, { method: removing ? 'DELETE' : 'PATCH', etag: target.etag! });
+        setNotice(removing ? '일정을 삭제했어요.' : '일정을 수정했어요.');
+      } finally {
+        setTarget(undefined);
+        setDraft(undefined);
+        setRefresh(value => value + 1);
+      }
+    });
+  }
+
   return (
     <section className="chat-tool-controls" aria-label="Google 캘린더">
       <h2>Google 캘린더</h2>
       {clientId && googleLoadError && <p role="alert">Google 연결 모듈을 불러오지 못했습니다.</p>}
-      {!clientId && <p className="hint">Google 연결 설정 후 전용 캘린더를 사용할 수 있습니다.</p>}
+      {!clientId && <p className="hint">Google 연결 설정 후 캘린더를 사용할 수 있어요.</p>}
       {clientId && !session && <button disabled={!googleReady || busy} onClick={connect}>Google 계정 연결</button>}
       {session && <>
         <div className="row wrap">
-          <strong>{calendar?.summary ?? '전용 캘린더 설정'}</strong>
+          <strong>{calendars.find(item => item.primary)?.summary ?? '연결된 Google 계정'}</strong>
           <button className="secondary" disabled={busy} onClick={() => {
             disconnect(); setError(''); setNotice('이 화면의 Google 연결을 종료했습니다.');
           }}>연결 종료</button>
         </div>
-        {!calendar && <>
-          <p className="hint">‘다마고치 일정’ 전용 캘린더를 만들거나 기존 전용 캘린더를 연결할 수 있습니다.</p>
-          {createUncertain && <p>이전 생성 결과를 Google Calendar에서 확인한 뒤 캘린더 ID로 연결해 주세요.</p>}
-          <button disabled={busy || createUncertain} onClick={createCalendar}>다마고치 일정 만들기</button>
-          <form onSubmit={event => {
-            event.preventDefault();
-            if (recoverId.trim()) void perform(() => attach(session.token, recoverId.trim()));
-          }}>
-            <label htmlFor="calendar-id">이미 만든 캘린더 ID</label>
-            <div className="row">
-              <input id="calendar-id" value={recoverId} onChange={event => setRecoverId(event.target.value)} />
-              <button className="secondary" disabled={busy || !recoverId.trim()}>캘린더 연결</button>
-            </div>
-          </form>
+        {action === 'add' && <div className="row wrap">
+          <button className="secondary" disabled={busy} aria-pressed={destination === 'existing'}
+            onClick={() => { setDestination('existing'); setDraft(undefined); }}>기존 캘린더에 넣기</button>
+          <button className="secondary" disabled={busy} aria-pressed={destination === 'new'}
+            onClick={() => { setDestination('new'); setDraft(undefined); }}>새 캘린더 만들기</button>
+        </div>}
+        {action === 'add' && destination === 'new' && <>
+          <label htmlFor="new-calendar-name">새 캘린더 이름</label>
+          <input id="new-calendar-name" maxLength={100} value={newName} disabled={busy || createUncertain}
+            onChange={event => setNewName(event.target.value)} />
+          <button disabled={busy || createUncertain || !newName.trim()} onClick={createCalendar}>확인하고 캘린더 만들기</button>
         </>}
-        {calendar && request?.action !== 'add' && <>
+        {createUncertain && <button className="secondary" disabled={busy} onClick={() => void perform(async () => {
+          const list = await listCalendars(session.token);
+          const matches = list.filter(item => item.summary === newName.trim());
+          setCalendars(list);
+          if (matches.length === 1) setCalendar(matches[0]);
+          setDestination('existing');
+          setCreateUncertain(false);
+          setNotice('목록을 갱신했어요. 캘린더를 확인해 주세요.');
+        })}>기존 캘린더 목록 새로고침</button>}
+        {(action !== 'add' || destination === 'existing') && <>
+          <label htmlFor="calendar-destination">캘린더 선택</label>
+          <select id="calendar-destination" disabled={busy} value={calendar?.id ?? ''}
+            onChange={event => {
+              setCalendar(calendars.find(item => item.id === event.target.value));
+              setTarget(undefined); setDraft(undefined); setError('');
+            }}>
+            {!calendar && <option value="">캘린더를 선택해 주세요</option>}
+            {calendars.map(item => <option key={item.id} value={item.id}>
+              {item.summary}{item.primary ? ' (기본)' : ''}
+            </option>)}
+          </select>
+        </>}
+        {calendar && action !== 'add' && <>
           <div className="row wrap mt-3">
             <button className={period === 'week' ? undefined : 'secondary'} aria-pressed={period === 'week'}
-              onClick={() => { setPeriod('week'); setOffset(0); }}>주간</button>
+              disabled={busy} onClick={() => { setPeriod('week'); setOffset(0); setTarget(undefined); setDraft(undefined); }}>주간</button>
             <button className={period === 'month' ? undefined : 'secondary'} aria-pressed={period === 'month'}
-              onClick={() => { setPeriod('month'); setOffset(0); }}>월간</button>
-            <button className="secondary" onClick={() => setOffset(value => value - 1)}>이전</button>
-            <button className="secondary" onClick={() => setOffset(value => value + 1)}>다음</button>
-            <button className="secondary" onClick={() => { setError(''); setRefresh(value => value + 1); }}>새로고침</button>
+              disabled={busy} onClick={() => { setPeriod('month'); setOffset(0); setTarget(undefined); setDraft(undefined); }}>월간</button>
+            <button className="secondary" disabled={busy} onClick={() => { setOffset(value => value - 1); setTarget(undefined); setDraft(undefined); }}>이전</button>
+            <button className="secondary" disabled={busy} onClick={() => { setOffset(value => value + 1); setTarget(undefined); setDraft(undefined); }}>다음</button>
+            <button className="secondary" disabled={busy} onClick={() => {
+              setError(''); setTarget(undefined); setDraft(undefined); setRefresh(value => value + 1);
+            }}>새로고침</button>
             <span>{range.label}</span>
           </div>
-          {loading ? <p>일정을 불러오는 중입니다.</p>
+          {loading || (!error && loadedRange !== rangeKey) ? <p>일정을 불러오는 중입니다.</p>
             : events.length ? <ul className="history">{events.map(event =>
-              <li key={event.id}><strong>{event.summary || '제목 없음'}</strong><span>{displayDate(event.start)}</span></li>)}</ul>
+              <li key={event.id}>
+                <strong>{event.summary || '제목 없음'}</strong><span>{displayDate(event.start)}</span>
+                {action !== 'view' && event.etag && (!event.eventType || event.eventType === 'default') &&
+                  <button className="secondary" disabled={busy} onClick={() => selectEvent(event)}>
+                    {action === 'edit' ? '이 일정 수정' : '이 일정 삭제'}
+                  </button>}
+              </li>)}</ul>
               : !error && <p className="hint">이 기간에 등록된 일정이 없습니다.</p>}
         </>}
-        {calendar && request?.action === 'add' && <>
+        {calendar && ((action === 'add' && destination === 'existing') || (action === 'edit' && target)) && <>
           <form onSubmit={preview}>
             <label htmlFor="event-title">일정 제목</label>
             <input id="event-title" maxLength={200} required value={title}
               onChange={event => { setDraft(undefined); setTitle(event.target.value); }} />
             <div className="columns">
-              <div><label htmlFor="event-start">시작 (한국 시간)</label><input id="event-start" type="datetime-local" required
+              <div><label htmlFor="event-start">시작 (한국 시간)</label><input id="event-start" type={allDay ? 'date' : 'datetime-local'} required
                 value={start} onChange={event => { setDraft(undefined); setStart(event.target.value); }} /></div>
-              <div><label htmlFor="event-end">종료 (한국 시간)</label><input id="event-end" type="datetime-local" required
+              <div><label htmlFor="event-end">{allDay ? '종료 다음 날' : '종료 (한국 시간)'}</label><input id="event-end" type={allDay ? 'date' : 'datetime-local'} required
                 value={end} onChange={event => { setDraft(undefined); setEnd(event.target.value); }} /></div>
             </div>
-            <button className="mt-3" disabled={busy}>등록 내용 확인</button>
+            <button className="mt-3" disabled={busy}>{action === 'edit' ? '수정 내용 확인' : '등록 내용 확인'}</button>
           </form>
           {draft && <div className="restore">
-            <p>{calendar.summary}에 ‘{draft.summary}’ 등록</p>
-            <p>{displayDate({ dateTime: draft.start })} ~ {displayDate({ dateTime: draft.end })}</p>
+            <p>{calendar.summary} · {action === 'edit' ? `‘${target?.summary || '제목 없음'}’ → ` : ''}‘{draft.summary}’</p>
+            <p>{allDay ? draft.start : displayDate({ dateTime: draft.start })} ~ {allDay ? draft.end : displayDate({ dateTime: draft.end })}</p>
+            {target?.recurringEventId && <p>선택한 회차만 바꿔요.</p>}
+            {action === 'edit' && <p>참석자가 있으면 Google에서 변경 알림을 보낼 수 있어요.</p>}
             <div className="row">
-              <button disabled={busy} onClick={addEvent}>확인하고 등록</button>
+              <button disabled={busy} onClick={action === 'edit' ? changeEvent : addEvent}>
+                {action === 'edit' ? '확인하고 수정' : '확인하고 등록'}
+              </button>
               <button className="secondary" disabled={busy} onClick={() => setDraft(undefined)}>취소</button>
             </div>
           </div>}
         </>}
+        {calendar && action === 'delete' && target && <div className="restore">
+          <p>{calendar.summary} · ‘{target.summary || '제목 없음'}’ · {displayDate(target.start)}</p>
+          {target.recurringEventId && <p>선택한 회차만 지워요.</p>}
+          <p>참석자가 있으면 Google에서 변경 알림을 보낼 수 있어요.</p>
+          <button disabled={busy} onClick={changeEvent}>확인하고 삭제</button>
+          <button className="secondary" disabled={busy} onClick={() => setTarget(undefined)}>취소</button>
+        </div>}
       </>}
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert">{error}</p>}
