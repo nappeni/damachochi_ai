@@ -20,12 +20,12 @@ function openDatabase() {
   return database;
 }
 
-export async function journalTransaction(update?: (current: Journal) => Journal) {
+export async function journalTransaction(update?: (current: Journal) => Journal, scope = 'current') {
   const db = await openDatabase();
   return new Promise<Journal>((resolve, reject) => {
     const transaction = db.transaction('journal', update ? 'readwrite' : 'readonly');
     const store = transaction.objectStore('journal');
-    const request = store.get('current');
+    const request = store.get(scope);
     let result: Journal;
     let failure: unknown;
     transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('저장에 실패했습니다.'));
@@ -34,11 +34,36 @@ export async function journalTransaction(update?: (current: Journal) => Journal)
       const current = (request.result as Journal | undefined) ?? emptyJournal;
       try {
         result = update ? update(current) : current;
-        if (update && result !== current) store.put(result, 'current');
+        if (update && result !== current) store.put(result, scope);
       } catch (error) {
         failure = error;
         transaction.abort();
       }
+    };
+  });
+}
+
+export function hasCompanion(journal: Journal) {
+  return journal.metAt !== undefined || journal.companionName !== undefined || journal.entries.length > 0;
+}
+
+export async function adoptGuestJournal(scope: string) {
+  if (scope === 'current') throw new Error('Google 계정으로 먼저 로그인해 주세요.');
+  const db = await openDatabase();
+  return new Promise<Journal>((resolve, reject) => {
+    const transaction = db.transaction('journal', 'readwrite');
+    const store = transaction.objectStore('journal');
+    const guest = store.get('current');
+    const account = store.get(scope);
+    let result: Journal | undefined;
+    transaction.onabort = () => reject(transaction.error ?? new Error('기록을 옮기지 못했어요.'));
+    transaction.oncomplete = () => result ? resolve(result) : reject(new Error('옮길 기록이 없거나 이미 계정 기록이 있어요.'));
+    account.onsuccess = () => {
+      const previous = guest.result as Journal | undefined;
+      if (account.result || !previous || !hasCompanion(previous)) return;
+      result = previous;
+      store.put(previous, scope);
+      store.delete('current');
     };
   });
 }

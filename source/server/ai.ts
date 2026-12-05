@@ -169,7 +169,9 @@ const server = createServer(async (request, response) => {
   if (access.status === 401) return send(401, { error: googleClientId
     ? 'Google 로그인이 만료됐거나 유효하지 않아요. 다시 로그인해 주세요.'
     : 'AI 연결 키를 확인해 주세요.' });
-  if (request.url === '/connect') return send(200, { ok: true });
+  if (request.url === '/connect') {
+    return send(200, { ok: true, account: digest('dalbuki-account:' + access.account).toString('hex') });
+  }
   const userKey = request.headers['x-openai-key'];
   if (publicByok && (typeof userKey !== 'string' || !/^sk-[A-Za-z0-9_-]{16,509}$/.test(userKey))) {
     return send(400, { error: '개인 OpenAI API 키를 확인해 주세요.' });

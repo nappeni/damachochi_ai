@@ -7,7 +7,7 @@ import {
   activities, defaultCompanionName, emptyJournal, firstMeeting, growth, lessons, maximumCompanionNameLength, profile, reply, validCitation,
   type Activity, type Citation, type Entry, type Journal, type Lesson,
 } from '../lib/companion';
-import { journalTransaction } from '../lib/storage';
+import { adoptGuestJournal, hasCompanion, journalTransaction } from '../lib/storage';
 import { calculationAnswer, exchangeAnswer, parseConversion, todayAnswer, weatherAnswer, weatherLocation } from '../lib/quick-answers';
 import Calendar from './calendar';
 import PlaceSearch from './place-search';
@@ -21,6 +21,7 @@ const aiService = process.env.NEXT_PUBLIC_DALBUKI_AI_URL?.replace(/\/$/, '');
 const calendarClient = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
 type AiMode = { mode: 'key' } | { mode: 'google'; clientId: string; byok: boolean; hosted?: boolean };
 type AiTurn = { role: 'user' | 'assistant'; content: string };
+type GoogleSession = { credential: string; scope: string };
 class AIAuthenticationError extends Error {}
 
 function CitedAnswer({ answer, citations = [] }: { answer: string; citations?: Citation[] }) {
@@ -60,15 +61,92 @@ async function askAI(key: string, providerKey: string, message: string, history:
 }
 
 export default function Home() {
+  const [mode, setMode] = useState<AiMode>();
+  const [retry, setRetry] = useState(0);
+  const [checking, setChecking] = useState(Boolean(aiService));
+  const [session, setSession] = useState<GoogleSession>();
+  const [googleReady, setGoogleReady] = useState(false);
+  const [googleLoadError, setGoogleLoadError] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
+  const [loginError, setLoginError] = useState('');
+
+  useEffect(() => {
+    if (!aiService) return;
+    const controller = new AbortController();
+    void fetch(aiService + '/auth-mode', {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(85_000)]),
+    }).then(async response => {
+      if (!response.ok) throw new Error();
+      const next = await response.json();
+      if (!(next.mode === 'key' || (next.mode === 'google' && typeof next.clientId === 'string'))) throw new Error();
+      if (!controller.signal.aborted) setMode(next);
+    }).catch(() => {
+      if (!controller.signal.aborted) setLoginError('달북이 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.');
+    }).finally(() => { if (!controller.signal.aborted) setChecking(false); });
+    return () => controller.abort();
+  }, [retry]);
+
+  async function signIn(credential: string) {
+    if (signingIn) return;
+    setSigningIn(true);
+    setLoginError('');
+    try {
+      const response = await fetch(aiService + '/connect', {
+        method: 'POST', headers: { Authorization: 'Bearer ' + credential }, signal: AbortSignal.timeout(85_000),
+      });
+      const result = await response.json();
+      if (!response.ok || !/^[a-f0-9]{64}$/.test(result.account ?? '')) {
+        setLoginError(result.error ?? '로그인을 완료하지 못했어요. 잠시 후 다시 시도해 주세요.');
+        return;
+      }
+      setSession({ credential, scope: 'google:' + result.account });
+    } catch {
+      setLoginError('달북이 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.');
+    } finally {
+      setSigningIn(false);
+    }
+  }
+
+  const hosted = mode?.mode === 'google' && mode.hosted;
+  if (!aiService || (mode && !hosted)) return <DalbukiChat initialMode={mode} />;
+
+  return <>
+    {hosted && <Script id="google-identity" src="https://accounts.google.com/gsi/client" strategy="afterInteractive"
+      onReady={() => setGoogleReady(true)} onError={() => setGoogleLoadError(true)} />}
+    {session ? <DalbukiChat key={session.scope} initialMode={mode} session={session}
+      managedGoogle={{ googleReady, googleLoadError }}
+      onSignOut={message => { setSession(undefined); setLoginError(message ?? ''); }} />
+      : <main>
+        <section className="card" aria-label="달북이 로그인">
+          <div className="hero"><Turtle size={26} /><div><h1>달북이</h1><p>Google로 로그인하면 달북이와 바로 대화할 수 있어요.</p></div></div>
+          {checking && <p role="status">달북이 서버에 연결하고 있어요.</p>}
+          {hosted && !googleLoadError &&
+            <GoogleSignIn clientId={mode.clientId} ready={googleReady} disabled={signingIn} onCredential={signIn} />}
+          {signingIn && <p role="status">Google 로그인을 확인하고 있어요.</p>}
+          {(loginError || googleLoadError) && <p role="alert">{loginError || 'Google 로그인 화면을 불러오지 못했어요. 새로고침해 주세요.'}</p>}
+          {!mode && !checking && <button onClick={() => {
+            setChecking(true); setLoginError(''); setRetry(value => value + 1);
+          }}>다시 연결</button>}
+        </section>
+      </main>}
+  </>;
+}
+
+function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
+  initialMode?: AiMode;
+  session?: GoogleSession;
+  managedGoogle?: { googleReady: boolean; googleLoadError: boolean };
+  onSignOut?: (message?: string) => void;
+}) {
   const [journal, setJournal] = useState<Journal>();
   const [message, setMessage] = useState('');
   const [weatherPrompt, setWeatherPrompt] = useState(false);
   const [weather, setWeather] = useState('');
   const [reaction, setReaction] = useState<{ kind: 'wave' | 'talk' }>();
-  const [aiKey, setAiKey] = useState('');
+  const [aiKey, setAiKey] = useState(session?.credential ?? '');
   const [aiKeyDraft, setAiKeyDraft] = useState('');
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
-  const [aiMode, setAiMode] = useState<AiMode>();
+  const [aiMode, setAiMode] = useState(initialMode);
   const [aiModeError, setAiModeError] = useState(false);
   const [aiHistory, setAiHistory] = useState<AiTurn[]>([]);
   const [providerKey, setProviderKey] = useState('');
@@ -87,6 +165,8 @@ export default function Home() {
   const [error, setError] = useState('');
   const conversation = useRef<HTMLDivElement>(null);
   const [tool, setTool] = useState<ChatTool>();
+  const [guestAvailable, setGuestAvailable] = useState(false);
+  const storageScope = session?.scope ?? 'current';
   const needsProviderKey = aiMode?.mode === 'google' && aiMode.byok;
   const aiConnected = Boolean(aiKey && (!needsProviderKey || providerKey));
 
@@ -117,8 +197,15 @@ export default function Home() {
     let active = true;
     const refresh = () => {
       setNow(Date.now());
-      void journalTransaction().then(data => {
-        if (active) setJournal(data);
+      void journalTransaction(undefined, storageScope).then(async data => {
+        if (!active) return;
+        setJournal(data);
+        if (storageScope !== 'current' && !hasCompanion(data)) {
+          const guest = await journalTransaction();
+          if (active) setGuestAvailable(hasCompanion(guest));
+        } else {
+          setGuestAvailable(false);
+        }
       }).catch(() => {
         if (active) setError('로컬 저장소를 열 수 없습니다. 브라우저 설정을 확인해 주세요.');
       });
@@ -131,7 +218,7 @@ export default function Home() {
       window.clearInterval(timer);
       window.removeEventListener('focus', refresh);
     };
-  }, []);
+  }, [storageScope]);
 
   const entries = journal?.entries ?? [];
   const companionName = journal?.companionName ?? defaultCompanionName;
@@ -194,7 +281,7 @@ export default function Home() {
   async function save(update: (entries: Entry[], journal: Journal) => Entry[], success: string) {
     const next = await journalTransaction(previous => ({
       ...previous, metAt: firstMeeting(previous), entries: update(previous.entries, previous),
-    }));
+    }), storageScope);
     setJournal(next);
     setPendingRestore(undefined);
     setStatus(success);
@@ -276,6 +363,10 @@ export default function Home() {
             { role: 'assistant' as const, content: result.text.slice(0, 900) }].slice(-6));
         } catch (reason) {
           if (reason instanceof AIAuthenticationError) {
+            if (onSignOut) {
+              onSignOut('Google 로그인이 만료됐어요. 다시 로그인해 주세요.');
+              return;
+            }
             endAI();
             openAiPanel();
           }
@@ -310,7 +401,8 @@ export default function Home() {
       const met = Date.now();
       setJournal(await journalTransaction(previous => ({
         ...previous, metAt: firstMeeting(previous) ?? met,
-      })));
+      }), storageScope));
+      setGuestAvailable(false);
       setNow(met);
       setPendingRestore(undefined);
       setReaction({ kind: 'wave' });
@@ -322,7 +414,7 @@ export default function Home() {
     const nextName = nameDraft?.trim();
     if (disabled || !nextName || nextName.length > maximumCompanionNameLength) return;
     void perform(async () => {
-      setJournal(await journalTransaction(previous => ({ ...previous, companionName: nextName })));
+      setJournal(await journalTransaction(previous => ({ ...previous, companionName: nextName }), storageScope));
       setPendingRestore(undefined);
       setNameDraft(undefined);
       setStatus(`이름을 ‘${nextName}’로 저장했어요.`);
@@ -349,7 +441,7 @@ export default function Home() {
 
   function exportBackup() {
     void perform(async () => {
-      const blob = await createBackup(await journalTransaction(), password);
+      const blob = await createBackup(await journalTransaction(undefined, storageScope), password);
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
@@ -372,7 +464,8 @@ export default function Home() {
   function restore() {
     if (!pendingRestore) return;
     void perform(async () => {
-      setJournal(await journalTransaction(() => pendingRestore));
+      setJournal(await journalTransaction(() => pendingRestore, storageScope));
+      setGuestAvailable(false);
       setNameDraft(undefined);
       setPendingRestore(undefined);
       setStatus('백업으로 복원했습니다.');
@@ -381,7 +474,7 @@ export default function Home() {
 
   return (
     <main>
-      {(calendarClient || aiMode?.mode === 'google') && <Script id="google-identity" src="https://accounts.google.com/gsi/client"
+      {!managedGoogle && (calendarClient || aiMode?.mode === 'google') && <Script id="google-identity" src="https://accounts.google.com/gsi/client"
         strategy="afterInteractive" onReady={() => setGoogleReady(true)} onError={() => setGoogleLoadError(true)} />}
       <header className="hero">
         <Turtle size={age.size} reaction={reaction} />
@@ -398,6 +491,12 @@ export default function Home() {
               : '오늘은 무슨 이야기를 할까요? “뭘 할 수 있어?”라고 물어봐도 좋아요.'}</p>
             {journal && metAt === undefined &&
               <button type="button" className="mt-2" disabled={disabled} onClick={meet}>처음 인사하기</button>}
+            {guestAvailable && metAt === undefined && <button type="button" className="secondary mt-2" disabled={disabled}
+              onClick={() => void perform(async () => {
+                setJournal(await adoptGuestJournal(storageScope));
+                setGuestAvailable(false);
+                setStatus('이 브라우저의 이전 기록을 현재 계정에 옮겼어요.');
+              })}>이 브라우저의 기존 달북이 이어가기</button>}
           </div>
           <ol className="chat" aria-label="최근 대화">
             {entries.filter(entry => entry.kind === 'chat').slice(-8).map(entry => {
@@ -502,7 +601,8 @@ export default function Home() {
                 </section>}
             </>}
             <div hidden={tool?.kind !== 'calendar'}>
-              <Calendar googleReady={googleReady} googleLoadError={googleLoadError}
+              <Calendar googleReady={managedGoogle?.googleReady ?? googleReady}
+                googleLoadError={managedGoogle?.googleLoadError ?? googleLoadError}
                 request={tool?.kind === 'calendar' ? tool : undefined} />
             </div>
             {tool?.kind === 'place' && <PlaceSearch initialQuery={tool.query} nearby={tool.nearby} />}
@@ -531,12 +631,16 @@ export default function Home() {
             </section>}
           </div>
         </div>
-        {aiService && <div className="row wrap">
+        {session && <div className="row wrap">
+          <span className="hint" role="status">AI 연결됨</span>
+          <button type="button" className="secondary" disabled={busy} onClick={() => onSignOut?.()}>로그아웃</button>
+        </div>}
+        {aiService && !session && <div className="row wrap">
           <span className="hint" role="status">{aiConnected ? 'AI 연결됨' : aiKey ? 'OpenAI 키 입력 필요' : 'AI 연결 꺼짐'}</span>
           <button type="button" className="secondary" disabled={busy} aria-expanded={aiPanelOpen}
             onClick={() => aiPanelOpen ? setAiPanelOpen(false) : openAiPanel()}>{aiPanelOpen ? '닫기' : aiKey ? 'AI 설정' : 'AI 연결'}</button>
         </div>}
-        {aiService && aiPanelOpen && <div className="ai-connection">
+        {aiService && !session && aiPanelOpen && <div className="ai-connection">
           {aiKey && <button type="button" className="secondary" disabled={busy} onClick={endAI}>AI 연결 종료</button>}
           {aiKey && needsProviderKey && <form onSubmit={event => {
             event.preventDefault();

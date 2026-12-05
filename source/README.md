@@ -76,7 +76,7 @@ Render에서 **Static Site**를 만들고 배포할 Git 저장소를 연결합�
 | `OPENAI_API_KEY` | 운영자의 OpenAI 프로젝트 키 |
 | `DATABASE_URL` | 사용량 한도를 저장할 PostgreSQL 연결 주소 (같은 Render 리전이면 내부 연결 주소) |
 
-기존 Static Site에는 `NEXT_PUBLIC_DALBUKI_AI_URL`을 유지합니다. 앱의 **AI 연결 → Google 로그인**에서 대화를 시작합니다. 본인 확인만 하는 Google 로그인과 Google Calendar 권한 승인은 별도입니다.
+기존 Static Site에는 `NEXT_PUBLIC_DALBUKI_AI_URL`을 유지합니다. 운영자 부담 모드에서는 첫 화면에서 **Google 계정으로 로그인**하면 달북이 AI가 자동으로 연결됩니다. Google Calendar를 사용할 때는 캘린더 권한을 별도로 승인합니다.
 
 기본 요청 한도는 한국 시간 기준 계정당 하루 3회, 서비스 전체 하루 30회, 월 300회입니다. `DALBUKI_AI_ACCOUNT_DAILY_LIMIT`, `DALBUKI_AI_SERVICE_DAILY_LIMIT`, `DALBUKI_AI_SERVICE_MONTHLY_LIMIT`로 조정합니다. PostgreSQL에서 사용 가능 횟수를 먼저 차감하며, DB가 응답하지 않거나 한도를 다 쓰면 OpenAI를 호출하지 않습니다. 공급자 쪽 잔액이나 예산이 소진돼도 자동 재시도하지 않습니다.
 
