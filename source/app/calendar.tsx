@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
+import type { ChatTool } from '../lib/chat-tools';
 import {
   CalendarError, calendarName, calendarPath, calendarRequest, calendarScope, calendarZone, dateRange,
   type GoogleCalendar, type GoogleEvent, type OAuthClient,
@@ -18,7 +19,9 @@ const oauth = () => (window as Window & { google?: { accounts: { oauth2: OAuthCl
 type Draft = { id: string; summary: string; start: string; end: string };
 type Session = { token: string; expiresAt: number };
 
-export default function Calendar({ googleReady, googleLoadError }: { googleReady: boolean; googleLoadError: boolean }) {
+export default function Calendar({ googleReady, googleLoadError, request }: {
+  googleReady: boolean; googleLoadError: boolean; request?: Extract<ChatTool, { kind: 'calendar' }>;
+}) {
   const [session, setSession] = useState<Session>();
   const [calendar, setCalendar] = useState<GoogleCalendar>();
   const [events, setEvents] = useState<GoogleEvent[]>([]);
@@ -36,6 +39,13 @@ export default function Calendar({ googleReady, googleLoadError }: { googleReady
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const range = dateRange(period, offset);
+
+  useEffect(() => {
+    if (!request) return;
+    setPeriod(request.period);
+    setOffset(0);
+    setDraft(undefined);
+  }, [request]);
 
   function disconnect() {
     setSession(undefined);
@@ -207,7 +217,7 @@ export default function Calendar({ googleReady, googleLoadError }: { googleReady
   }
 
   return (
-    <section className="card" aria-label="Google 캘린더">
+    <section className="chat-tool-controls" aria-label="Google 캘린더">
       <h2>Google 캘린더</h2>
       {clientId && googleLoadError && <p role="alert">Google 연결 모듈을 불러오지 못했습니다.</p>}
       {!clientId && <p className="hint">Google 연결 설정 후 전용 캘린더를 사용할 수 있습니다.</p>}
@@ -234,7 +244,7 @@ export default function Calendar({ googleReady, googleLoadError }: { googleReady
             </div>
           </form>
         </>}
-        {calendar && <>
+        {calendar && request?.action !== 'add' && <>
           <div className="row wrap mt-3">
             <button className={period === 'week' ? undefined : 'secondary'} aria-pressed={period === 'week'}
               onClick={() => { setPeriod('week'); setOffset(0); }}>주간</button>
@@ -249,6 +259,8 @@ export default function Calendar({ googleReady, googleLoadError }: { googleReady
             : events.length ? <ul className="history">{events.map(event =>
               <li key={event.id}><strong>{event.summary || '제목 없음'}</strong><span>{displayDate(event.start)}</span></li>)}</ul>
               : !error && <p className="hint">이 기간에 등록된 일정이 없습니다.</p>}
+        </>}
+        {calendar && request?.action === 'add' && <>
           <form onSubmit={preview}>
             <label htmlFor="event-title">일정 제목</label>
             <input id="event-title" maxLength={200} required value={title}

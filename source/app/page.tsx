@@ -14,6 +14,7 @@ import PlaceSearch from './place-search';
 import Turtle from './turtle';
 import GoogleSignIn from './google-sign-in';
 import { cleanAssistantOutput } from '../lib/assistant-output';
+import { chatTool, toolIntro, type ChatTool } from '../lib/chat-tools';
 
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 const aiService = process.env.NEXT_PUBLIC_DALBUKI_AI_URL?.replace(/\/$/, '');
@@ -85,6 +86,7 @@ export default function Home() {
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const conversation = useRef<HTMLDivElement>(null);
+  const [tool, setTool] = useState<ChatTool>();
   const needsProviderKey = aiMode?.mode === 'google' && aiMode.byok;
   const aiConnected = Boolean(aiKey && (!needsProviderKey || providerKey));
 
@@ -109,7 +111,7 @@ export default function Home() {
   useEffect(() => {
     const panel = conversation.current;
     if (panel) panel.scrollTop = panel.scrollHeight;
-  }, [journal, weatherPrompt, weather]);
+  }, [journal, weatherPrompt, weather, tool]);
 
   useEffect(() => {
     let active = true;
@@ -207,6 +209,7 @@ export default function Home() {
     event.preventDefault();
     const text = message.trim();
     if (!text || activityDisabled) return;
+    setTool(undefined);
     setWeatherPrompt(false);
     setWeather('');
     if (/날씨/.test(text) && !/내일|모레|어제|다음\s*주/.test(text)) {
@@ -217,8 +220,27 @@ export default function Home() {
       return;
     }
     void perform(async () => {
+      const requestedTool = chatTool(text);
+      if (requestedTool) {
+        await save(previous => add(previous, {
+          kind: 'chat', text: `나: ${text}\n${companionName}: ${toolIntro(requestedTool)}`,
+        }), '');
+        if (requestedTool.kind === 'growth' && requestedTool.action === 'name') setNameDraft(companionName);
+        if (requestedTool.kind === 'backup') {
+          setPassword('');
+          setFile(undefined);
+          setPendingRestore(undefined);
+        }
+        setTool(requestedTool);
+        setReaction({ kind: 'talk' });
+        setMessage('');
+        return;
+      }
       let answer: string | undefined;
       let citations: Citation[] | undefined;
+      if (/^(?:달북이야[\s,]*)?(?:뭘|뭐(?:를)?)\s*(?:할\s*수\s*있어(?:요)?|해\s*줄\s*수\s*있어(?:요)?)[?!.\s]*$/.test(text)) {
+        answer = '“이번 주 일정 알려줘”, “근처 약국 찾아줘”, “성장 기록 보여줘”처럼 말해 보세요. “백업해줘”, “백업 복원”도 할 수 있어요.';
+      }
       const conversion = parseConversion(text) ??
         (/^(?:오늘\s*)?(?:달러|엔화?|유로|위안화?|파운드|[A-Za-z]{3})\s*환율[?\s]*$/i.test(text)
           ? parseConversion('1 ' + text.replace(/오늘\s*|\s*환율[?\s]*$/g, '') + ' 원') : undefined);
@@ -373,7 +395,7 @@ export default function Home() {
           <div className="chat-bubble companion">
             <p>{metAt === undefined
               ? `안녕하세요! 저는 ${companionName}예요. 우리 천천히 친해져요.`
-              : '오늘은 무슨 이야기를 할까요?'}</p>
+              : '오늘은 무슨 이야기를 할까요? “뭘 할 수 있어?”라고 물어봐도 좋아요.'}</p>
             {journal && metAt === undefined &&
               <button type="button" className="mt-2" disabled={disabled} onClick={meet}>처음 인사하기</button>}
           </div>
@@ -400,6 +422,114 @@ export default function Home() {
             <p>{weather}</p>
             {weather.startsWith('오늘 주변') && <a className="underline" href="https://open-meteo.com/">출처 Open-Meteo</a>}
           </div>}
+          <div className="chat-tools" hidden={!tool}>
+            {tool && <button type="button" className="secondary" aria-label="요청 도구 닫기"
+              onClick={() => { setTool(undefined); setNameDraft(undefined); }}>닫기</button>}
+            {tool?.kind === 'growth' && <>
+              {tool.action === 'name' && nameDraft !== undefined && (
+                  <form className="chat-tool-controls" onSubmit={rename}>
+                    <label htmlFor="companion-name">거북이 이름</label>
+                    <div className="row wrap">
+                      <input id="companion-name" required maxLength={maximumCompanionNameLength} value={nameDraft}
+                        onChange={event => setNameDraft(event.target.value)} />
+                      <button disabled={disabled || !nameDraft.trim()}>이름 저장</button>
+                      <button type="button" className="secondary" onClick={() => setNameDraft(undefined)}>취소</button>
+                    </div>
+                  </form>
+                )}
+                {tool.action === 'history' && <section className="chat-tool-controls" aria-label="거북이 상태">
+                  <h2>현재 상태 <span>{busy ? '처리 중' : journal ? '대기' : '불러오는 중'}</span></h2>
+                  <dl className="profile">
+                    <div><dt>말투</dt><dd>{current.personality}</dd></div>
+                    <div><dt>취미</dt><dd>{current.hobby}</dd></div>
+                    <div><dt>직업</dt><dd>{current.job}</dd></div>
+                  </dl>
+                  {(current.lessonReason || current.activityReason) && (
+                    <p className="hint">변화 이유 {[current.lessonReason, current.activityReason].filter(Boolean).join(' · ')}</p>
+                  )}
+                </section>}
+                {tool.action === 'teach' && <section className="chat-tool-controls">
+                  <h2>교육과 공동 활동</h2>
+                  <form onSubmit={teach}>
+                    <label htmlFor="lesson">답변 방식</label>
+                    <div className="row">
+                      <select id="lesson" value={lesson} onChange={event => setLesson(event.target.value as Lesson)}>
+                        {lessons.map(item => <option key={item}>{item}</option>)}
+                      </select>
+                      <button disabled={activityDisabled}>{editing ? '수정 저장' : '가르치기'}</button>
+                      {editing && <button type="button" className="secondary" onClick={() => setEditing(undefined)}>취소</button>}
+                    </div>
+                  </form>
+                  <h3>함께 완료한 모의 업무 기록</h3>
+                  <div className="row wrap">
+                    {(Object.keys(activities) as Activity[]).map(activity =>
+                      <button className="secondary" disabled={activityDisabled} key={activity} onClick={() => complete(activity)}>
+                        {activities[activity].label}
+                      </button>)}
+                  </div>
+                  <p className="hint">여러 날에 걸쳐 함께한 활동이 쌓이면 취미와 직업이 생겨요.</p>
+                </section>}
+                {tool.action === 'history' && <section className="chat-tool-controls">
+                  <h2>성장 기록</h2>
+                  {!entries.some(entry => entry.kind !== 'chat') && <p className="hint">교육하거나 모의 업무를 함께하면 기록이 생깁니다.</p>}
+                  <ol className="history">
+                    {entries.filter(entry => entry.kind !== 'chat').toReversed().map(entry => (
+                      <li key={entry.id}>
+                        <div><strong>{entry.text}</strong><small>{dateFormat.format(entry.at)}{entry.undone ? ' · 되돌림' : ''}</small></div>
+                        <div className="row">
+                          {!entry.undone && <button className="secondary" disabled={disabled} onClick={() => {
+                            void perform(() => save(previous => previous.map(item =>
+                              item.id === entry.id ? { ...item, undone: true } : item), '이 변화를 되돌렸습니다.'));
+                          }}>되돌리기</button>}
+                          {entry.kind === 'lesson' && <>
+                            {!entry.undone && <button className="secondary" disabled={disabled}
+                              onClick={() => {
+                                setLesson(entry.value as Lesson);
+                                setEditing(entry.id);
+                                setTool({ kind: 'growth', action: 'teach' });
+                              }}>수정</button>}
+                            <button className="secondary" disabled={disabled} onClick={() => {
+                              void perform(async () => {
+                                await save(previous => previous.filter(item => item.id !== entry.id), '교육 기록을 삭제했습니다.');
+                                if (editing === entry.id) setEditing(undefined);
+                              });
+                            }}>삭제</button>
+                          </>}
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                </section>}
+            </>}
+            <div hidden={tool?.kind !== 'calendar'}>
+              <Calendar googleReady={googleReady} googleLoadError={googleLoadError}
+                request={tool?.kind === 'calendar' ? tool : undefined} />
+            </div>
+            {tool?.kind === 'place' && <PlaceSearch initialQuery={tool.query} nearby={tool.nearby} />}
+            {tool?.kind === 'backup' && <section className="chat-tool-controls" aria-label="암호화 백업 및 복원">
+              <label htmlFor="backup-password">백업 암호</label>
+              <input id="backup-password" type="password" autoComplete="off" maxLength={256}
+                value={password} onChange={event => setPassword(event.target.value)} />
+              {tool.action === 'export' ? <>
+              <p className="hint">8자 이상의 암호를 사용하세요.</p>
+              <button disabled={disabled || password.length < 8} onClick={exportBackup}>백업 내보내기</button>
+              </> : <>
+              <label htmlFor="backup-file">복원할 백업 파일</label>
+              <input id="backup-file" type="file" accept=".turtlebackup" onChange={event => {
+                setFile(event.target.files?.[0]);
+                setPendingRestore(undefined);
+              }} />
+              <button className="secondary" disabled={disabled || !file || !password} onClick={prepareRestore}>백업 확인</button>
+              {pendingRestore && <div className="restore">
+                <p>백업 기록 {pendingRestore.entries.length}개로 현재 기록 전체를 교체합니다.</p>
+                <div className="row">
+                  <button disabled={disabled} onClick={restore}>교체하고 복원</button>
+                  <button className="secondary" onClick={() => setPendingRestore(undefined)}>취소</button>
+                </div>
+              </div>}
+              </>}
+            </section>}
+          </div>
         </div>
         {aiService && <div className="row wrap">
           <span className="hint" role="status">{aiConnected ? 'AI 연결됨' : aiKey ? 'OpenAI 키 입력 필요' : 'AI 연결 꺼짐'}</span>
@@ -465,112 +595,6 @@ export default function Home() {
           </div>
         </form>
       </section>
-      <details className="card tools">
-        <summary>달북이 설정 및 도구</summary>
-        <div className="tool-list">
-            <details className="card">
-              <summary>달북이 설정과 성장</summary>
-            <div className="mt-3">
-            {nameDraft === undefined &&
-              <button type="button" className="secondary" disabled={disabled}
-                onClick={() => setNameDraft(companionName)}>이름 바꾸기</button>}
-            {nameDraft !== undefined && (
-                <form className="card" onSubmit={rename}>
-                  <label htmlFor="companion-name">거북이 이름</label>
-                  <div className="row wrap">
-                    <input id="companion-name" required maxLength={maximumCompanionNameLength} value={nameDraft}
-                      onChange={event => setNameDraft(event.target.value)} />
-                    <button disabled={disabled || !nameDraft.trim()}>이름 저장</button>
-                    <button type="button" className="secondary" onClick={() => setNameDraft(undefined)}>취소</button>
-                  </div>
-                </form>
-              )}
-              <section className="card" aria-label="거북이 상태">
-                <h2>현재 상태 <span>{busy ? '처리 중' : journal ? '대기' : '불러오는 중'}</span></h2>
-                <dl className="profile">
-                  <div><dt>말투</dt><dd>{current.personality}</dd></div>
-                  <div><dt>취미</dt><dd>{current.hobby}</dd></div>
-                  <div><dt>직업</dt><dd>{current.job}</dd></div>
-                </dl>
-                {(current.lessonReason || current.activityReason) && (
-                  <p className="hint">변화 이유 {[current.lessonReason, current.activityReason].filter(Boolean).join(' · ')}</p>
-                )}
-              </section>
-              <section className="card">
-                <h2>교육과 공동 활동</h2>
-                <form onSubmit={teach}>
-                  <label htmlFor="lesson">답변 방식</label>
-                  <div className="row">
-                    <select id="lesson" value={lesson} onChange={event => setLesson(event.target.value as Lesson)}>
-                      {lessons.map(item => <option key={item}>{item}</option>)}
-                    </select>
-                    <button disabled={activityDisabled}>{editing ? '수정 저장' : '가르치기'}</button>
-                    {editing && <button type="button" className="secondary" onClick={() => setEditing(undefined)}>취소</button>}
-                  </div>
-                </form>
-                <h3>함께 완료한 모의 업무 기록</h3>
-                <div className="row wrap">
-                  {(Object.keys(activities) as Activity[]).map(activity =>
-                    <button className="secondary" disabled={activityDisabled} key={activity} onClick={() => complete(activity)}>
-                      {activities[activity].label}
-                    </button>)}
-                </div>
-                <p className="hint">여러 날에 걸쳐 함께한 활동이 쌓이면 취미와 직업이 생겨요.</p>
-              </section>
-              <section className="card">
-                <h2>성장 기록</h2>
-                {!entries.some(entry => entry.kind !== 'chat') && <p className="hint">교육하거나 모의 업무를 함께하면 기록이 생깁니다.</p>}
-                <ol className="history">
-                  {entries.filter(entry => entry.kind !== 'chat').toReversed().map(entry => (
-                    <li key={entry.id}>
-                      <div><strong>{entry.text}</strong><small>{dateFormat.format(entry.at)}{entry.undone ? ' · 되돌림' : ''}</small></div>
-                      <div className="row">
-                        {!entry.undone && <button className="secondary" disabled={disabled} onClick={() => {
-                          void perform(() => save(previous => previous.map(item =>
-                            item.id === entry.id ? { ...item, undone: true } : item), '이 변화를 되돌렸습니다.'));
-                        }}>되돌리기</button>}
-                        {entry.kind === 'lesson' && <>
-                          {!entry.undone && <button className="secondary" disabled={disabled}
-                            onClick={() => { setLesson(entry.value as Lesson); setEditing(entry.id); document.getElementById('lesson')?.focus(); }}>수정</button>}
-                          <button className="secondary" disabled={disabled} onClick={() => {
-                            void perform(async () => {
-                              await save(previous => previous.filter(item => item.id !== entry.id), '교육 기록을 삭제했습니다.');
-                              if (editing === entry.id) setEditing(undefined);
-                            });
-                          }}>삭제</button>
-                        </>}
-                      </div>
-                    </li>
-                  ))}
-                </ol>
-              </section>
-          </div>
-          </details>
-          <Calendar googleReady={googleReady} googleLoadError={googleLoadError} />
-          <PlaceSearch />
-          <details className="card">
-            <summary>암호화 백업 및 복원</summary>
-            <label htmlFor="backup-password">백업 암호</label>
-            <input id="backup-password" type="password" autoComplete="off" maxLength={256}
-              value={password} onChange={event => setPassword(event.target.value)} />
-            <p className="hint">8자 이상으로 내보내세요. 복원할 때 같은 암호가 필요합니다.</p>
-            <button disabled={disabled || password.length < 8} onClick={exportBackup}>백업 내보내기</button>
-            <label htmlFor="backup-file">복원할 백업 파일</label>
-            <input id="backup-file" type="file" accept=".turtlebackup" onChange={event => {
-              setFile(event.target.files?.[0]);
-              setPendingRestore(undefined);
-            }} />
-            <button className="secondary" disabled={disabled || !file || !password} onClick={prepareRestore}>백업 확인</button>
-            {pendingRestore && <div className="restore">
-              <p>백업 기록 {pendingRestore.entries.length}개로 현재 기록 전체를 교체합니다.</p>
-              <div className="row">
-                <button disabled={disabled} onClick={restore}>교체하고 복원</button>
-                <button className="secondary" onClick={() => setPendingRestore(undefined)}>취소</button>
-              </div>
-            </div>}
-          </details>
-        </div>
-      </details>
       <div className="feedback" aria-live="polite">
         {status && <p role="status">{status}</p>}
         {error && <p role="alert">{error}</p>}

@@ -51,9 +51,8 @@ function searchPlaces(maps: Maps, query: string, coords?: GeolocationCoordinates
   });
 }
 
-export default function PlaceSearch() {
-  const [query, setQuery] = useState('');
-  const [open, setOpen] = useState(false);
+export default function PlaceSearch({ initialQuery, nearby }: { initialQuery: string; nearby: boolean }) {
+  const [query, setQuery] = useState(initialQuery);
   const [maps, setMaps] = useState<Maps>();
   const [busy, setBusy] = useState(false);
   const [searched, setSearched] = useState('');
@@ -93,9 +92,8 @@ export default function PlaceSearch() {
 
   const mapLink = 'https://map.kakao.com/link/search/' + encodeURIComponent(query.trim());
   return (
-    <details className="card" onToggle={event => setOpen(event.currentTarget.open)}>
-      <summary>카카오맵 장소 검색</summary>
-      {key && open && <Script id="kakao-maps" strategy="afterInteractive"
+    <section className="chat-tool-controls" aria-label="카카오맵 장소 검색">
+      {key && <Script id="kakao-maps" strategy="afterInteractive"
         src={`https://dapi.kakao.com/v2/maps/sdk.js?appkey=${encodeURIComponent(key)}&libraries=services&autoload=false`}
         onReady={() => {
           const sdk = (window as Window & { kakao?: { maps?: Maps } }).kakao?.maps;
@@ -117,7 +115,7 @@ export default function PlaceSearch() {
               setSearched('');
               setResults([]);
             }} />
-          {key && <button disabled={!maps || !query.trim() || busy}>검색</button>}
+          {key && <button className={nearby ? 'secondary' : undefined} disabled={!maps || !query.trim() || busy}>검색</button>}
         </div>
       </form>
       {key && <>
@@ -139,6 +137,6 @@ export default function PlaceSearch() {
       </ul>}
       {query.trim() && <p className="mt-2"><a className="underline" href={mapLink}
         target="_blank" rel="noreferrer">카카오맵에서 직접 검색</a></p>}
-    </details>
+    </section>
   );
 }

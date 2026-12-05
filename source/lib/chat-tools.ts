@@ -1,0 +1,37 @@
+export type ChatTool =
+  | { kind: 'calendar'; action: 'view' | 'add'; period: 'week' | 'month' }
+  | { kind: 'place'; query: string; nearby: boolean }
+  | { kind: 'backup'; action: 'export' | 'restore' }
+  | { kind: 'growth'; action: 'name' | 'teach' | 'history' };
+
+export function chatTool(message: string): ChatTool | undefined {
+  const text = message.trim();
+  if (/(?:백업|저장한 기록).*(?:복원|가져오|불러오)|기록.*복원/.test(text)) return { kind: 'backup', action: 'restore' };
+  if (/^(?:암호화\s*)?백업(?:[?!.\s]*$|.*(?:해|만들|저장|내보내|다운로드))|기록.*백업/.test(text)) {
+    return { kind: 'backup', action: 'export' };
+  }
+  if (/이름.*(?:바꾸|변경|바꿔)/.test(text)) return { kind: 'growth', action: 'name' };
+  if (/(?:말투|답변 방식).*(?:가르치|설정|바꾸|변경|바꿔)|함께한 활동.*기록/.test(text)) return { kind: 'growth', action: 'teach' };
+  if (/성장\s*(?:기록|이력|상태)|(?:너|달북이)(?:의|가)?\s*(?:취미|직업)/.test(text)) {
+    return { kind: 'growth', action: 'history' };
+  }
+  if (/(?:캘린더|일정).*(?:추가|등록|넣어)/.test(text)) return { kind: 'calendar', action: 'add', period: 'week' };
+  if (/^(?:구글\s*)?캘린더[?!.\s]*$|(?:이번\s*주|이번\s*달|주간|월간|캘린더|일정).*?(?:일정|보여|알려|확인|조회)/.test(text)) {
+    return { kind: 'calendar', action: 'view', period: /이번\s*달|월간/.test(text) ? 'month' : 'week' };
+  }
+  if (/(?:찾아|검색|어디|추천|있어)/.test(text) && /(?:근처|주변|맛집|식당|카페|약국|병원|주차장|카카오맵)/.test(text)) {
+    const nearby = /근처|주변/.test(text) && !/[^\s]+(?:역|동|구)\s*(?:근처|주변)/.test(text.replace(/(?:내|우리)\s*동네/g, ''));
+    const query = text.replace(/^(?:현재\s*)?(?:내\s*)?(?:주변|근처)(?:에|의)?\s*/, '')
+      .replace(/\s*(?:좀\s*)?(?:찾아(?:\s*줘)?|검색(?:해\s*줘)?|추천(?:해\s*줘)?|어디(?:야|예요)?|있어(?:요)?)[?.!\s]*$/, '').trim();
+    return { kind: 'place', query: query.slice(0, 100), nearby };
+  }
+}
+
+export function toolIntro(tool: ChatTool) {
+  switch (tool.kind) {
+    case 'calendar': return tool.action === 'add' ? '일정 내용을 적어 주세요. 확인한 뒤 등록할 수 있어요.' : 'Google 캘린더에서 일정을 확인해요.';
+    case 'place': return tool.nearby ? '가까운 곳을 찾으려면 아래에서 위치 사용을 허용해 주세요.' : '카카오맵에서 찾아볼게요. 검색어를 확인하고 검색을 눌러 주세요.';
+    case 'backup': return tool.action === 'restore' ? '백업 파일과 암호를 선택해 주세요. 현재 기록을 교체하기 전에 한 번 더 확인해요.' : '백업에 사용할 암호를 정하면 지금 기록을 내려받을 수 있어요.';
+    case 'growth': return tool.action === 'name' ? '새 이름을 적어 주세요.' : tool.action === 'teach' ? '원하는 답변 방식이나 함께한 활동을 골라 주세요.' : '지금까지 함께한 기록이에요.';
+  }
+}

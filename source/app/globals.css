@@ -40,8 +40,8 @@ button:disabled { opacity: .5; cursor: default; }
 .composer { border-top: 1px solid #e6ece4; padding-top: 12px; }
 .composer input, .composer button { min-height: 44px; }
 .ai-connection { background: #f3f7f1; border-radius: 9px; padding: 10px; }
-.tool-list { display: grid; gap: 7px; margin-top: 10px; }
-.tool-list .card { margin-top: 6px; padding: 12px; }
+.chat-tools { margin-top: 12px; max-width: 100%; }
+.chat-tool-controls { padding: 10px; margin-top: 6px; border-radius: 10px; background: #f3f7f1; }
 .history { max-height: 360px; overflow: auto; }
 .history li { padding: 9px 0; border-bottom: 1px solid #e6ece4; display: flex; gap: 8px; justify-content: space-between; align-items: center; flex-wrap: wrap; }
 .history small { display: block; }
