@@ -6,7 +6,7 @@ export type ChatTool =
   | { kind: 'memory'; text?: string }
   | { kind: 'document'; action: 'create' | 'edit'; instruction: string }
   | { kind: 'backup'; action: 'export' | 'restore' }
-  | { kind: 'growth'; action: 'name' | 'teach' | 'history' };
+  | { kind: 'growth'; action: 'name' | 'teach' | 'history' | 'appearance' };
 
 export function chatTool(message: string): ChatTool | undefined {
   const text = message.trim();
@@ -20,6 +20,9 @@ export function chatTool(message: string): ChatTool | undefined {
     return { kind: 'backup', action: 'export' };
   }
   if (/이름.*(?:바꾸|변경|바꿔)/.test(text)) return { kind: 'growth', action: 'name' };
+  if (/(?:외형|캐릭터|모습).*(?:바꾸|변경|바꿔|선택|고르|꾸미)|(?:거북이?|토끼|고양이)로\s*(?:바꿔|변경|변신)/.test(text)) {
+    return { kind: 'growth', action: 'appearance' };
+  }
   if (/(?:말투|답변 방식).*(?:가르치|설정|바꾸|변경|바꿔)|함께한 활동.*기록/.test(text)) return { kind: 'growth', action: 'teach' };
   if (/성장\s*(?:기록|이력|상태)|(?:너|달북이)(?:의|가)?\s*(?:취미|직업)/.test(text)) {
     return { kind: 'growth', action: 'history' };
@@ -54,7 +57,9 @@ export function toolIntro(tool: ChatTool) {
       ? '수정할 Google 문서와 문단을 골라 주세요. 반영 전에 수정안을 보여드릴게요.'
       : '어떤 문서를 만들까요? 초안을 확인한 뒤 저장 위치를 정할 수 있어요.';
     case 'backup': return tool.action === 'restore' ? '백업 파일과 암호를 선택해 주세요. 현재 기록을 교체하기 전에 한 번 더 확인해요.' : '백업에 사용할 암호를 정하면 지금 기록을 내려받을 수 있어요.';
-    case 'growth': return tool.action === 'name' ? '새 이름을 적어 주세요.' : tool.action === 'teach' ? '원하는 답변 방식이나 함께한 활동을 골라 주세요.' : '지금까지 함께한 기록이에요.';
+    case 'growth':
+      if (tool.action === 'appearance') return '어떤 모습으로 바꿀까요? 이름과 함께한 기억은 그대로예요.';
+      return tool.action === 'name' ? '새 이름을 적어 주세요.' : tool.action === 'teach' ? '원하는 답변 방식이나 함께한 활동을 골라 주세요.' : '지금까지 함께한 기록이에요.';
     case 'memory': return '기억할 내용을 확인해 주세요.';
   }
 }

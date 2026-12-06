@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { journalSnapshot, type Journal } from '../lib/companion';
 import { latestConflictArchive, type StoredConflictArchive } from '../lib/storage';
 import type { ConflictSide, SyncConflict } from './use-journal-sync';
+import { appearances, defaultAppearance } from '../lib/appearance';
 
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul' });
 const sideName = { local: '이 기기 기록', remote: '서버 기록', previous: '복원 전 기록' } as const;
@@ -12,7 +13,7 @@ function JournalPreview({ title, journal }: { title: string; journal: Journal })
   const recent = journal.entries.slice(-3).reverse();
   return <section className="sync-preview" aria-label={title}>
     <h3>{title}</h3>
-    <p>{journal.companionName ?? '달북이'} · 기록 {journal.entries.length}개</p>
+    <p>{journal.companionName ?? '달북이'} · {appearances[journal.appearance ?? defaultAppearance].label} · 기록 {journal.entries.length}개</p>
     {recent.length ? <ul>
       {recent.map(entry => <li key={entry.id}>
         <time>{dateFormat.format(entry.at)}</time>

@@ -13,7 +13,7 @@ import Calendar from './calendar';
 import GoogleDocument from './google-document';
 import MemoryPanel from './memory-panel';
 import PlaceSearch from './place-search';
-import Turtle, { type Reaction } from './turtle';
+import CompanionAvatar, { type Reaction } from './turtle';
 import GoogleSignIn from './google-sign-in';
 import { cleanAssistantOutput } from '../lib/assistant-output';
 import { chatTool, toolIntro, type ChatTool } from '../lib/chat-tools';
@@ -22,6 +22,7 @@ import { SyncArchivePreview, SyncConflictPanel } from './sync-conflict';
 import { beginGame, gameNames, playRequest, playTurn, type Game, type GameName } from '../lib/play';
 import { isPlaceRecommendation, kakaoSearchLink, recommendationPlaces } from '../lib/place-recommendation';
 import { careActions, careFood, careRequest, foodMenu, foods, type CareAction, type Food } from '../lib/care';
+import { appearances, defaultAppearance, type Appearance } from '../lib/appearance';
 
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 const aiService = process.env.NEXT_PUBLIC_DALBUKI_AI_URL?.replace(/\/$/, '');
@@ -276,8 +277,9 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
 
   const entries = journal?.entries ?? [];
   const companionName = journal?.companionName ?? defaultCompanionName;
+  const appearance = journal?.appearance ?? defaultAppearance;
   const metAt = journal && firstMeeting(journal);
-  const age = growth(metAt, now);
+  const age = growth(metAt, now, appearance);
   const current = profile(journal ?? emptyJournal, now);
   const disabled = !journal || busy || sync.resolving || Boolean(session && sync.status === 'checking');
   const activityDisabled = disabled || metAt === undefined;
@@ -339,6 +341,16 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
     setJournal(next);
     setPendingRestore(undefined);
     setStatus(success);
+  }
+
+  function changeAppearance(next: Appearance) {
+    if (activityDisabled || next === appearance) return;
+    void perform(async () => {
+      setJournal(await journalTransaction(previous => ({ ...previous, appearance: next }), storageScope));
+      setPendingRestore(undefined);
+      setReaction({ kind: 'wave' });
+      setStatus(`${appearances[next].label} 모습으로 바꿨어요.`);
+    });
   }
 
   function add(entries: Entry[], entry: Omit<Entry, 'id' | 'at'>) {
@@ -612,7 +624,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
       {!managedGoogle && (calendarClient || aiMode?.mode === 'google') && <Script id="google-identity" src="https://accounts.google.com/gsi/client"
         strategy="afterInteractive" onReady={() => setGoogleReady(true)} onError={() => setGoogleLoadError(true)} />}
       <header className="hero">
-        <Turtle size={age.size} reaction={reaction} />
+        <CompanionAvatar key={appearance} appearance={appearance} size={age.size} reaction={reaction} />
         <div>
           <h1 className="break-all">{companionName}</h1>
           <p>{metAt === undefined ? age.stage : `${age.stage} · ${age.days === 0 ? '함께한 첫날' : '함께한 지 ' + age.days + '일'}`}</p>
@@ -671,6 +683,16 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
             {tool && <button type="button" className="secondary" aria-label="요청 도구 닫기"
               onClick={() => { setTool(undefined); setNameDraft(undefined); }}>닫기</button>}
             {tool?.kind === 'growth' && <>
+                {tool.action === 'appearance' && <section className="chat-tool-controls" aria-label="캐릭터 외형">
+                  <h2>캐릭터 외형</h2>
+                  <div className="row wrap">
+                    {(Object.keys(appearances) as Appearance[]).map(option => <button type="button" key={option}
+                      className={option === appearance ? undefined : 'secondary'} aria-pressed={option === appearance}
+                      disabled={activityDisabled} onClick={() => changeAppearance(option)}>
+                      <span aria-hidden="true">{appearances[option].icon} </span>{appearances[option].label}
+                    </button>)}
+                  </div>
+                </section>}
               {tool.action === 'name' && nameDraft !== undefined && (
                   <form className="chat-tool-controls" onSubmit={rename}>
                     <label htmlFor="companion-name">거북이 이름</label>

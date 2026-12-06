@@ -44,7 +44,7 @@ export async function journalTransaction(update?: (current: Journal) => Journal,
 }
 
 export function hasCompanion(journal: Journal) {
-  return journal.metAt !== undefined || journal.companionName !== undefined || journal.entries.length > 0;
+  return journal.metAt !== undefined || journal.companionName !== undefined || journal.appearance !== undefined || journal.entries.length > 0;
 }
 
 export type SyncRecord = { revision: number; journal: Journal };

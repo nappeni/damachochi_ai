@@ -1,5 +1,6 @@
 import { gameNames, type GameName } from './play.ts';
 import { careActionIsValid, careActions, careDay, foods, type CareAction, type Food } from './care.ts';
+import { appearances, defaultAppearance, validAppearance, type Appearance } from './appearance.ts';
 
 const lessons = ['간결하게', '차분하게', '결론부터'] as const;
 export type Lesson = typeof lessons[number];
@@ -32,7 +33,7 @@ export type Entry = {
 };
 export const defaultCompanionName = '달북이';
 export const maximumCompanionNameLength = 24;
-export type Journal = { version: 1; entries: Entry[]; companionName?: string; metAt?: number };
+export type Journal = { version: 1; entries: Entry[]; companionName?: string; metAt?: number; appearance?: Appearance };
 export const emptyJournal: Journal = { version: 1, entries: [] };
 
 export function journalSnapshot(journal: Journal) {
@@ -43,6 +44,7 @@ export function journalSnapshot(journal: Journal) {
     })),
     companionName: journal.companionName,
     metAt: journal.metAt,
+    appearance: journal.appearance,
   });
 }
 
@@ -53,12 +55,13 @@ export function firstMeeting(journal: Journal) {
   );
 }
 
-export function growth(metAt: number | undefined, now: number) {
+export function growth(metAt: number | undefined, now: number, appearance = defaultAppearance) {
   const days = metAt === undefined ? 0 : Math.max(0, (now - metAt) / 86_400_000);
+  const animal = appearances[appearance].stageName;
   return {
     days: Math.floor(days),
     size: 26 + Math.min(days, 180) / 180 * 30,
-    stage: days >= 180 ? '어른 거북' : days >= 30 ? '자라는 거북' : '어린 거북',
+    stage: (days >= 180 ? '어른 ' : days >= 30 ? '자라는 ' : '어린 ') + animal,
   };
 }
 
@@ -133,6 +136,9 @@ export function validateJournal(value: unknown): Journal {
       (typeof journal.companionName !== 'string' || !journal.companionName.trim() ||
         journal.companionName.length > maximumCompanionNameLength)) {
     throw new Error('백업에 저장된 캐릭터 이름이 올바르지 않습니다.');
+  }
+  if (journal.appearance !== undefined && !validAppearance(journal.appearance)) {
+    throw new Error('지원하지 않는 캐릭터 외형입니다.');
   }
   if (journal.metAt !== undefined &&
       (!Number.isFinite(journal.metAt) || journal.metAt < 0 || journal.metAt > 8.64e15)) {
