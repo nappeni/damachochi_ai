@@ -21,5 +21,5 @@ connect/disconnect/capabilities/execute/status, 오류 정규화, 최소 권한,
 ## 날짜·날씨·환율·계산
 
 - 오늘 날짜는 한국 시간으로 답하고, 사칙연산은 브라우저에서 처리한다.
-- 오늘 날씨는 위치 사용 동의 후 Open-Meteo에서 조회한다. 대략적인 좌표만 전송하고 좌표와 조회 결과를 기록으로 남기지 않는다.
+- 지역을 지정하면 Open-Meteo 지명 검색과 예보 API로 오늘 날씨를 조회한다. 지명이 겹치면 도시와 도·국가 이름으로 다시 확인한다. 현재 위치는 주변 날씨를 요청하고 동의한 경우에만 조회하며 대략적인 좌표만 전송한다. 좌표와 날씨 조회 결과는 기록으로 남기지 않는다. [지명 검색](https://open-meteo.com/en/docs/geocoding-api) · [날씨 예보](https://open-meteo.com/en/docs)
 - 환율은 Frankfurter 기준 환율과 기준일을 표시한다. 조회가 실패하면 재시도 방법을 안내한다.

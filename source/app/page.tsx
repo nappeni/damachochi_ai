@@ -8,7 +8,7 @@ import {
   type Activity, type Citation, type Entry, type Journal, type Lesson,
 } from '../lib/companion';
 import { adoptGuestJournal, hasCompanion, journalTransaction } from '../lib/storage';
-import { calculationAnswer, exchangeAnswer, parseConversion, todayAnswer, weatherAnswer, weatherLocation } from '../lib/quick-answers';
+import { calculationAnswer, exchangeAnswer, parseConversion, placeWeather, todayAnswer, weatherAnswer, weatherLocation, weatherRequest } from '../lib/quick-answers';
 import Calendar from './calendar';
 import GoogleDocument from './google-document';
 import PlaceSearch from './place-search';
@@ -164,7 +164,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
   const [journal, setJournal] = useState<Journal>();
   const [message, setMessage] = useState('');
   const [weatherPrompt, setWeatherPrompt] = useState(false);
-  const [weather, setWeather] = useState('');
+  const [weather, setWeather] = useState<{ text: string; sourced?: boolean }>();
   const [reaction, setReaction] = useState<{ kind: 'wave' | 'talk' }>();
   const [aiKey, setAiKey] = useState(session?.credential ?? '');
   const [aiKeyDraft, setAiKeyDraft] = useState('');
@@ -345,7 +345,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
     if (!text || activityDisabled) return;
     setTool(undefined);
     setWeatherPrompt(false);
-    setWeather('');
+    setWeather(undefined);
     const requestedGame = playRequest(text);
     if (play && play !== 'choose') {
       const result = playTurn(play, text);
@@ -362,11 +362,16 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
       return;
     }
     setPlay(undefined);
-    if (/날씨/.test(text) && !/내일|모레|어제|다음\s*주/.test(text)) {
+    const forecast = weatherRequest(text);
+    if (forecast) {
       setError('');
       setStatus('');
-      setWeatherPrompt(true);
       setMessage('');
+      if (forecast.kind === 'nearby') setWeatherPrompt(true);
+      if (forecast.kind === 'clarify') setWeather({ text: '“부산 날씨”나 “내 주변 날씨”처럼 물어봐 주세요.' });
+      if (forecast.kind === 'place') void perform(async () => {
+        setWeather({ text: await placeWeather(forecast.name), sourced: true });
+      });
       return;
     }
     void perform(async () => {
@@ -452,7 +457,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
     void perform(async () => {
       const coords = await weatherLocation();
       try {
-        setWeather(await weatherAnswer(coords));
+        setWeather({ text: await weatherAnswer(coords), sourced: true });
       } catch {
         setError('날씨를 불러오지 못했어요. 잠시 후 다시 시도하거나 날씨 앱에서 확인해 주세요.');
       }
@@ -584,13 +589,13 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
               <button disabled={busy} onClick={lookUpWeather}>위치 사용 허용</button>
               <button className="secondary" onClick={() => {
                 setWeatherPrompt(false);
-                setWeather('괜찮아요. 날씨 앱에서 지역을 직접 찾아보세요.');
+                setWeather({ text: '괜찮아요. “부산 날씨”처럼 지역을 알려 주세요.' });
               }}>건너뛰기</button>
             </div>
           </div>}
           {weather && <div className="chat-bubble companion">
-            <p>{weather}</p>
-            {weather.startsWith('오늘 주변') && <a className="underline" href="https://open-meteo.com/">출처 Open-Meteo</a>}
+            <p>{weather.text}</p>
+            {weather.sourced && <a className="underline" href="https://open-meteo.com/en/docs">출처 Open-Meteo</a>}
           </div>}
           <div className="chat-tools" hidden={!tool}>
             {tool && <button type="button" className="secondary" aria-label="요청 도구 닫기"

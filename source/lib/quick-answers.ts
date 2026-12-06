@@ -92,24 +92,77 @@ export function calculationAnswer(text: string) {
 export function weatherLocation() {
   return new Promise<GeolocationCoordinates>((resolve, reject) => {
     if (!navigator.geolocation) {
-      reject(new Error('위치 기능을 사용할 수 없어요. 날씨 앱에서 지역을 직접 찾아보세요.'));
+      reject(new Error('위치 기능을 사용할 수 없어요. “부산 날씨”처럼 지역을 알려 주세요.'));
       return;
     }
     navigator.geolocation.getCurrentPosition(
       position => resolve(position.coords),
       error => reject(new Error(error.code === 1
-        ? '위치 사용이 허용되지 않았어요. 브라우저 설정에서 허용하거나 날씨 앱에서 지역을 찾아보세요.'
+        ? '위치 사용이 허용되지 않았어요. “부산 날씨”처럼 지역을 알려 주세요.'
         : '현재 위치를 찾지 못했어요. 기기의 위치 설정을 확인한 뒤 다시 시도해 주세요.')),
       { maximumAge: 0, timeout: 8000 },
     );
   });
 }
 
-export async function weatherAnswer(coords: Pick<GeolocationCoordinates, 'latitude' | 'longitude'>) {
+type WeatherRequest = { kind: 'nearby' | 'clarify' } | { kind: 'place'; name: string };
+
+export function weatherRequest(message: string): WeatherRequest | undefined {
+  const text = message.replace(/^달북이야[\s,]*/, '').trim();
+  if (!text.includes('날씨') || /내일|모레|어제|다음\s*주|주간/.test(text)) return;
+  const [before, after] = text.split('날씨', 2);
+  if (!/^(?:\s*(?:는|가|를|좀|오늘|어때(?:요)?|알려\s*줘(?:요)?|알려\s*줄래(?:요)?|검색해\s*줘|확인해\s*줘|보여\s*줘(?:요)?|어떤가요|어떻게\s*돼(?:요)?))*[?.!\s]*$/.test(after)) {
+    return { kind: 'clarify' };
+  }
+  const region = before.replace(/오늘(?:의|은)?\s*/g, '').trim();
+  if (!region || /^(?:(?:내|우리|현재)\s*)?(?:위치(?:\s*주변)?|주변|근처|동네|여기)$/.test(region) ||
+      /^(?:지금|오늘|현재)$/.test(region)) return { kind: 'nearby' };
+  const name = region.replace(/(?:에서|의)$/, '').trim();
+  return /^[가-힣A-Za-z]{2,20}(?:[ ,]+[가-힣A-Za-z]{2,20}){0,2}$/.test(name)
+    ? { kind: 'place', name } : { kind: 'clarify' };
+}
+
+const cityNames: Readonly<Record<string, string>> = {
+  서울: '서울특별시', 부산: '부산광역시', 인천: '인천광역시', 대구: '대구광역시',
+  대전: '대전광역시', 광주: '광주광역시', 울산: '울산광역시', 세종: '세종특별자치시',
+  busan: '부산광역시', seoul: '서울특별시',
+};
+type WeatherPlace = { name: string; admin1?: string; country?: string; latitude: number; longitude: number };
+
+export async function placeWeather(name: string) {
+  const key = name.toLowerCase();
+  const qualifiedName = Object.hasOwn(cityNames, key) ? cityNames[key] : name;
+  const query = new URLSearchParams({ name: qualifiedName, language: 'ko', count: '10' });
+  if (/(?:특별시|광역시|특별자치시)$/.test(qualifiedName)) query.set('countryCode', 'KR');
+  const response = await fetch('https://geocoding-api.open-meteo.com/v1/search?' + query, {
+    signal: AbortSignal.timeout(8000), cache: 'no-store',
+  });
+  if (!response.ok) throw new Error('지역을 찾는 데 문제가 생겼어요. 잠시 후 다시 시도해 주세요.');
+  const { results = [] } = await response.json() as { results?: WeatherPlace[] };
+  const locations = results.filter(result => typeof result.name === 'string' &&
+    Number.isFinite(result.latitude) && Number.isFinite(result.longitude));
+  const exact = locations.filter(result => result.name.toLowerCase() === qualifiedName.split(',')[0].trim().toLowerCase());
+  const matches = exact.length ? exact : locations;
+  if (!matches.length) throw new Error('그 지역을 찾지 못했어요. “부산광역시 날씨”처럼 도시 이름을 적어 주세요.');
+  if (matches.length > 1) {
+    const examples = [...new Set(matches.map(place => place.admin1 || place.country).filter(Boolean))].slice(0, 3);
+    throw new Error(examples.length
+      ? `비슷한 이름의 지역이 있어요. ${examples.join('·')} 중 어디인지 “${name}, ${examples[0]} 날씨”처럼 알려 주세요.`
+      : '비슷한 이름의 지역이 있어요. 도시와 도·국가 이름을 같이 적어 주세요.');
+  }
+  const [place] = matches;
+  return weatherAnswer(place, place.name, 'auto');
+}
+
+export async function weatherAnswer(
+  coords: Pick<GeolocationCoordinates, 'latitude' | 'longitude'>,
+  place?: string,
+  timeZone = 'Asia/Seoul',
+) {
   const query = new URLSearchParams({
     latitude: coords.latitude.toFixed(2), longitude: coords.longitude.toFixed(2),
     daily: 'temperature_2m_min,temperature_2m_max,precipitation_probability_max',
-    timezone: 'Asia/Seoul', forecast_days: '1',
+    timezone: timeZone, forecast_days: '1',
   });
   const response = await fetch('https://api.open-meteo.com/v1/forecast?' + query, {
     signal: AbortSignal.timeout(8000), cache: 'no-store',
@@ -122,5 +175,6 @@ export async function weatherAnswer(coords: Pick<GeolocationCoordinates, 'latitu
   if (!Number.isFinite(low) || !Number.isFinite(high) || !Number.isFinite(rain)) {
     throw new Error('오늘 날씨를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.');
   }
-  return `오늘 주변 날씨는 최저 ${Math.round(low)}°C, 최고 ${Math.round(high)}°C예요. 강수 확률은 최고 ${rain}%예요.`;
+  const date = typeof daily.time?.[0] === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(daily.time[0]) ? ` (${daily.time[0]})` : '';
+  return `오늘 ${place ?? '주변'} 날씨${date}는 최저 ${Math.round(low)}°C, 최고 ${Math.round(high)}°C예요. 강수 확률은 최고 ${rain}%예요.`;
 }
