@@ -76,10 +76,20 @@ button:disabled { opacity: .5; cursor: default; }
 .chat, .history { margin: 0; padding: 0; list-style: none; }
 .chat-room { display: grid; grid-template-rows: minmax(0, 1fr); grid-auto-rows: auto; gap: 12px; }
 .companion-app[data-view="character"] { max-width: 1000px; }
-.companion-app .hero { justify-content: space-between; align-items: flex-start; flex-wrap: wrap; }
 .companion-view-switch { display: flex; gap: 4px; padding: 4px; border-radius: 13px; background: #e4eee2; }
 .companion-view-switch button { background: transparent; color: #345141; border-radius: 10px; min-height: 40px; }
 .companion-view-switch button[aria-pressed="true"] { background: #27583d; color: #fff; }
+.companion-app [hidden] { display: none !important; }
+.companion-app .hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; }
+.companion-menu { grid-row: 1; grid-column: 2; position: relative; }
+.companion-menu > button { min-width: 44px; min-height: 44px; }
+.companion-menu-options { position: absolute; z-index: 5; top: calc(100% + 6px); right: 0; min-width: 165px; display: grid; gap: 6px; padding: 8px; }
+.companion-view-switch { grid-column: 1 / -1; justify-self: start; }
+.settings-page { display: grid; gap: 16px; }
+.settings-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+.settings-header h2 { margin: 0; }
+.settings-shortcuts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); gap: 6px; }
+.settings-page .chat-actions > :not(.chat-tools) { display: none; }
 .character-stage {
   position: relative;
   height: clamp(290px, 57svh, 580px);

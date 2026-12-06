@@ -205,6 +205,9 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
   const weatherQuestion = useRef('');
   const [sessionTurns, setSessionTurns] = useState<Entry[]>([]);
   const [view, setView] = useState<'character' | 'chat'>('character');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [settingsTool, setSettingsTool] = useState(false);
   const [speech, setSpeech] = useState<Entry>();
   const [chatLimit, setChatLimit] = useState(12);
   const previousScroll = useRef<{ height: number; top: number } | undefined>(undefined);
@@ -334,6 +337,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
   }
 
   function openAiPanel() {
+    setSettingsOpen(true);
     setAiModeError(false);
     setAiPanelOpen(true);
   }
@@ -483,6 +487,20 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
       return;
     }
     setPlay(undefined);
+    const previousForecast = sessionTurns.at(-1);
+    if (!translation && previousForecast?.citations?.some(citation => citation.title === 'Open-Meteo') &&
+      Date.now() - previousForecast.at < 30 * 60_000 &&
+      (chatEntries.at(-1)?.at ?? 0) <= previousForecast.at &&
+      /^(?:(?:그럼|그러면|오늘)\s*,?\s*)*우산(?:을)?\s*(?:챙길까|가져갈까|필요해|가져가야\s*(?:해|돼)|챙겨야\s*(?:해|돼))(?:요)?[?!.\s]*$/.test(text)) {
+      const rain = /강수 확률은 최고 (\d{1,3})%예요\.$/.exec(conversationParts(previousForecast).answer)?.[1];
+      if (rain !== undefined) {
+        weatherQuestion.current = text;
+        showWeatherReply(`방금 확인한 최고 강수 확률은 ${rain}%예요. ${Number(rain) >= 40
+          ? '작은 우산 하나 챙기면 좋겠어요.' : '우산은 가볍게 짐을 꾸리고 싶다면 두고 가도 괜찮겠어요.'}`, true);
+        setMessage('');
+        return;
+      }
+    }
     const forecast = translation ? undefined : weatherRequest(text);
     if (forecast) {
       weatherQuestion.current = text;
@@ -499,11 +517,13 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
     void perform(async () => {
       const requestedTool = translation ? undefined : chatTool(text);
       if (requestedTool?.kind === 'memory') {
+        setSettingsTool(false);
         setTool(requestedTool);
         setMessage('');
         return;
       }
       if (requestedTool) {
+        setSettingsTool(false);
         await save(previous => add(previous, {
           kind: 'chat', text: `나: ${text}\n${companionName}: ${toolIntro(requestedTool)}`,
         }), '');
@@ -692,17 +712,64 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
           <p>{metAt === undefined ? age.stage : `${age.stage} · ${age.days === 0 ? '함께한 첫날' : '함께한 지 ' + age.days + '일'}`}</p>
           {current.mood && <p>{current.mood} · {current.affinity}</p>}
         </div>
-        <nav className="companion-view-switch" aria-label="화면 전환">
+        <nav className="companion-view-switch" aria-label="화면 전환" hidden={settingsOpen}>
           <button type="button" aria-pressed={view === 'character'} aria-controls="character-view"
             onClick={() => { wake(); setView('character'); }}>캐릭터 화면</button>
           <button type="button" aria-pressed={view === 'chat'} aria-controls="chat-view"
             onClick={() => setView('chat')}>채팅 화면</button>
         </nav>
+        <div className="companion-menu" onKeyDown={event => {
+          if (event.key !== 'Escape' || !menuOpen) return;
+          setMenuOpen(false);
+          event.currentTarget.querySelector('button')?.focus();
+        }}>
+          <button type="button" className="secondary" aria-label="메뉴" aria-expanded={menuOpen}
+            aria-controls="companion-menu-options" onClick={() => setMenuOpen(open => !open)}>☰</button>
+          <div id="companion-menu-options" className="card companion-menu-options" hidden={!menuOpen}>
+            <button type="button" className="secondary" onClick={() => {
+              setSettingsOpen(open => !open);
+              setMenuOpen(false);
+            }}>{settingsOpen ? '대화로 돌아가기' : '기능 및 설정'}</button>
+            {session && <button type="button" className="secondary" disabled={busy}
+              onClick={() => onSignOut?.()}>로그아웃</button>}
+          </div>
+        </div>
       </header>
-      <section className="card chat-room" aria-label="달북이와 대화">
-        <section id="character-view" className="character-stage" aria-label="캐릭터 공간" hidden={view !== 'character'}
+      <section className={settingsOpen ? 'card settings-page' : 'card chat-room'}
+        aria-label={settingsOpen ? '기능 및 설정' : '달북이와 대화'}>
+        {settingsOpen && <header className="settings-header">
+          <h2>기능 및 설정</h2>
+          <button type="button" className="secondary" onClick={() => setSettingsOpen(false)}>대화로 돌아가기</button>
+        </header>}
+        {settingsOpen && <div className="settings-shortcuts">
+          {([
+            ['캐릭터 외형', { kind: 'growth', action: 'appearance' }],
+            ['이름 바꾸기', { kind: 'growth', action: 'name' }],
+            ['답변 방식', { kind: 'growth', action: 'teach' }],
+            ['성장 기록', { kind: 'growth', action: 'history' }],
+            ['장기 기억', { kind: 'memory' }],
+            ['Google 캘린더', { kind: 'calendar', action: 'view', period: 'week' }],
+            ['Google 문서 만들기', { kind: 'document', action: 'create', instruction: '' }],
+            ['Google 문서 수정', { kind: 'document', action: 'edit', instruction: '' }],
+            ['카카오맵 검색', { kind: 'place', query: '', nearby: false }],
+            ['백업 내보내기', { kind: 'backup', action: 'export' }],
+            ['백업 복원', { kind: 'backup', action: 'restore' }],
+          ] satisfies [string, ChatTool][]).map(([label, request]) => (
+            <button key={label} type="button" className="secondary" disabled={disabled} onClick={() => {
+              setNameDraft(request.kind === 'growth' && request.action === 'name' ? companionName : undefined);
+              if (request.kind === 'backup') {
+                setPassword('');
+                setFile(undefined);
+                setPendingRestore(undefined);
+              }
+              setTool(request);
+              setSettingsTool(true);
+            }}>{label}</button>
+          ))}
+        </div>}
+        <section id="character-view" className="character-stage" aria-label="캐릭터 공간" hidden={settingsOpen || view !== 'character'}
           onPointerDown={wake}>
-          {view === 'character' && <div className="character-walk" data-resting={reaction?.kind === 'doze' || undefined}>
+          {!settingsOpen && view === 'character' && <div className="character-walk" data-resting={reaction?.kind === 'doze' || undefined}>
             <CompanionAvatar key={appearance} appearance={appearance} size={age.size} reaction={reaction} />
             {visibleReaction && <span key={visibleReaction.kind} className="reaction-icon"
               data-reaction={visibleReaction.kind} aria-hidden="true">{reactions[visibleReaction.kind].icon}</span>}
@@ -721,7 +788,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
             </div>}
           </div>
         </section>
-        <div id="chat-view" className="conversation" ref={conversation} aria-live="polite" hidden={view !== 'chat'}>
+        <div id="chat-view" className="conversation" ref={conversation} aria-live="polite" hidden={settingsOpen || view !== 'chat'}>
           <div className="chat-bubble companion">
             <p>{metAt === undefined
               ? `안녕하세요! 저는 ${companionName}예요. 우리 천천히 친해져요.`
@@ -745,7 +812,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
             })}
           </ol>
         </div>
-        <form className="composer" onSubmit={send}>
+        <form className="composer" onSubmit={send} hidden={settingsOpen}>
           <label htmlFor="message" className="sr-only">{companionName}에게 할 말</label>
           <div className="row">
             <input id="message" value={message} maxLength={1000} disabled={activityDisabled}
@@ -755,7 +822,8 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
             <button disabled={activityDisabled || !message.trim()}>보내기</button>
           </div>
         </form>
-        <div className="chat-actions" hidden={!showFood && !play && !weatherPrompt && !tool}>
+        <div className="chat-actions" hidden={!(tool && settingsOpen === settingsTool) &&
+          (settingsOpen || (!showFood && !play && !weatherPrompt))}>
           {showFood && <div className="chat-bubble companion">
             <p>{current.favoriteFood ? `${current.favoriteFood}를 자주 챙겨줘서 좋아요. 오늘은 뭘 줄까요?` : '어떤 간식을 줄까요?'}</p>
             <div className="row wrap mt-2">
@@ -781,7 +849,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
               }}>건너뛰기</button>
             </div>
           </div>}
-          <div className="chat-tools" hidden={!tool}>
+          <div className="chat-tools" hidden={!tool || settingsOpen !== settingsTool}>
             {tool && <button type="button" className="secondary" aria-label="요청 도구 닫기"
               onClick={() => { setTool(undefined); setNameDraft(undefined); }}>닫기</button>}
             {tool?.kind === 'growth' && <>
@@ -932,16 +1000,15 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
             </section>}
           </div>
         </div>
-        {session && <div className="row wrap">
+        {settingsOpen && session && <div className="row wrap">
           <span className="hint" role="status">AI 연결됨</span>
-          <button type="button" className="secondary" disabled={busy} onClick={() => onSignOut?.()}>로그아웃</button>
         </div>}
-        {aiService && !session && <div className="row wrap">
+        {settingsOpen && aiService && !session && <div className="row wrap">
           <span className="hint" role="status">{aiConnected ? 'AI 연결됨' : aiKey ? 'OpenAI 키 입력 필요' : 'AI 연결 꺼짐'}</span>
           <button type="button" className="secondary" disabled={busy} aria-expanded={aiPanelOpen}
             onClick={() => aiPanelOpen ? setAiPanelOpen(false) : openAiPanel()}>{aiPanelOpen ? '닫기' : aiKey ? 'AI 설정' : 'AI 연결'}</button>
         </div>}
-        {aiService && !session && aiPanelOpen && <div className="ai-connection">
+        {settingsOpen && aiService && !session && aiPanelOpen && <div className="ai-connection">
           {aiKey && <button type="button" className="secondary" disabled={busy} onClick={endAI}>AI 연결 종료</button>}
           {aiKey && needsProviderKey && <form onSubmit={event => {
             event.preventDefault();
@@ -989,7 +1056,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
               </div>
             </form>}
         </div>}
-        {session && (
+        {settingsOpen && session && (
           <div className="sync-note" role="status">
             {sync.status === 'checking' && '계정 기록을 확인하고 있어요.'}
             {sync.status === 'saved' && '계정 기록 동기화됨'}
@@ -1005,11 +1072,11 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
             </>}
           </div>
         )}
-        {session && sync.status === 'conflict' && sync.conflict && (
+        {settingsOpen && session && sync.status === 'conflict' && sync.conflict && (
           <SyncConflictPanel conflict={sync.conflict} resolving={sync.resolving || busy} resolve={sync.resolve} />
         )}
-        {session && sync.resolution && <p className="hint" role="status">{sync.resolution}</p>}
-        {session && <SyncArchivePreview scope={storageScope} refresh={sync.resolution} journal={journal}
+        {settingsOpen && session && sync.resolution && <p className="hint" role="status">{sync.resolution}</p>}
+        {settingsOpen && session && <SyncArchivePreview scope={storageScope} refresh={sync.resolution} journal={journal}
           syncing={session.syncEnabled} canRestore={!disabled && (sync.status === 'local' || sync.status === 'saved')}
           restore={async (key, expected) => {
             if (disabled || (sync.status !== 'local' && sync.status !== 'saved')) return;

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { ChatTool } from '../lib/chat-tools';
 import {
   CalendarError, calendarName, calendarPath, calendarRequest, calendarScope, calendarZone, dateRange,
@@ -39,6 +39,7 @@ export default function Calendar({ googleReady, googleLoadError, request, creden
   const [draft, setDraft] = useState<Draft>();
   const [createUncertain, setCreateUncertain] = useState(false);
   const [busy, setBusy] = useState(false);
+  const running = useRef(false);
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -132,6 +133,8 @@ export default function Calendar({ googleReady, googleLoadError, request, creden
   }
 
   async function perform(action: () => Promise<void>) {
+    if (running.current) return;
+    running.current = true;
     setBusy(true);
     setError('');
     setNotice('');
@@ -141,6 +144,7 @@ export default function Calendar({ googleReady, googleLoadError, request, creden
       if (reason instanceof CalendarError && reason.status === 401) disconnect();
       setError(reason instanceof Error ? reason.message : 'Google 요청을 완료하지 못했습니다.');
     } finally {
+      running.current = false;
       setBusy(false);
     }
   }
