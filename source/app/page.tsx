@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import Script from 'next/script';
 import { createBackup, readBackup } from '../lib/backup';
 import {
@@ -13,7 +13,7 @@ import Calendar from './calendar';
 import GoogleDocument from './google-document';
 import MemoryPanel from './memory-panel';
 import PlaceSearch from './place-search';
-import CompanionAvatar, { type Reaction } from './turtle';
+import CompanionAvatar from './turtle';
 import GoogleSignIn from './google-sign-in';
 import { cleanAssistantOutput } from '../lib/assistant-output';
 import { chatTool, toolIntro, type ChatTool } from '../lib/chat-tools';
@@ -23,6 +23,7 @@ import { beginGame, gameNames, playRequest, playTurn, type Game, type GameName }
 import { isPlaceRecommendation, kakaoSearchLink, recommendationPlaces } from '../lib/place-recommendation';
 import { careActions, careFood, careRequest, foodMenu, foods, type CareAction, type Food } from '../lib/care';
 import { appearances, defaultAppearance, type Appearance } from '../lib/appearance';
+import { reactions, requestedReaction, type Reaction } from '../lib/character-reactions';
 
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 const aiService = process.env.NEXT_PUBLIC_DALBUKI_AI_URL?.replace(/\/$/, '');
@@ -61,6 +62,7 @@ function conversationParts(entry: Entry) {
   const [sent, ...response] = entry.text.split('\n');
   return { question: sent.replace(/^나: /, ''), answer: response.join('\n').replace(/^[^:\n]+: /, '') };
 }
+
 
 async function askAI(key: string, providerKey: string, message: string, history: AiTurn[], preference: string,
   options?: { mode: 'document-create' } | { mode: 'document-edit'; excerpt: string; consent: true }
@@ -200,8 +202,15 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
   const [journal, setJournal] = useState<Journal>();
   const [message, setMessage] = useState('');
   const [weatherPrompt, setWeatherPrompt] = useState(false);
-  const [weather, setWeather] = useState<{ text: string; sourced?: boolean }>();
+  const weatherQuestion = useRef('');
+  const [sessionTurns, setSessionTurns] = useState<Entry[]>([]);
+  const [view, setView] = useState<'character' | 'chat'>('character');
+  const [speech, setSpeech] = useState<Entry>();
+  const [chatLimit, setChatLimit] = useState(12);
+  const previousScroll = useRef<{ height: number; top: number } | undefined>(undefined);
   const [reaction, setReaction] = useState<Reaction>();
+  const [visibleReaction, setVisibleReaction] = useState<Reaction>();
+  const [lastInteraction, setLastInteraction] = useState(0);
   const [aiKey, setAiKey] = useState(session?.credential ?? '');
   const [aiKeyDraft, setAiKeyDraft] = useState('');
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
@@ -251,8 +260,18 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
 
   useEffect(() => {
     const panel = conversation.current;
-    if (panel) panel.scrollTop = panel.scrollHeight;
-  }, [journal, weatherPrompt, weather, tool]);
+    if (!panel || view !== 'chat') return;
+    const previous = previousScroll.current;
+    panel.scrollTop = previous ? previous.top + panel.scrollHeight - previous.height : panel.scrollHeight;
+    previousScroll.current = undefined;
+  }, [view, journal, sessionTurns, chatLimit]);
+
+  useEffect(() => {
+    setVisibleReaction(reaction);
+    if (!reaction || reaction.ongoing || !reactions[reaction.kind].duration) return;
+    const timeout = window.setTimeout(() => setVisibleReaction(undefined), reactions[reaction.kind].duration);
+    return () => window.clearTimeout(timeout);
+  }, [reaction]);
 
   useEffect(() => {
     let active = true;
@@ -276,6 +295,11 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
   }, [storageScope]);
 
   const entries = journal?.entries ?? [];
+  const chatEntries = useMemo(
+    () => [...(journal?.entries.filter(entry => entry.kind === 'chat') ?? []), ...sessionTurns]
+      .sort((first, second) => first.at - second.at),
+    [journal, sessionTurns],
+  );
   const companionName = journal?.companionName ?? defaultCompanionName;
   const appearance = journal?.appearance ?? defaultAppearance;
   const metAt = journal && firstMeeting(journal);
@@ -283,6 +307,17 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
   const current = profile(journal ?? emptyJournal, now);
   const disabled = !journal || busy || sync.resolving || Boolean(session && sync.status === 'checking');
   const activityDisabled = disabled || metAt === undefined;
+
+  useEffect(() => {
+    if (view !== 'character' || metAt === undefined || reaction?.kind === 'doze' || reaction?.ongoing) return;
+    const timeout = window.setTimeout(() => setReaction({ kind: 'doze' }), 90_000);
+    return () => window.clearTimeout(timeout);
+  }, [view, metAt, reaction, lastInteraction]);
+
+  function wake() {
+    setLastInteraction(Date.now());
+    setReaction(previous => previous?.kind === 'doze' ? undefined : previous);
+  }
 
   async function perform(operation: () => Promise<void>) {
     setBusy(true);
@@ -293,6 +328,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '처리 중 오류가 발생했습니다.');
     } finally {
+      setReaction(previous => previous?.ongoing ? undefined : previous);
       setBusy(false);
     }
   }
@@ -335,10 +371,16 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
   }
 
   async function save(update: (entries: Entry[], journal: Journal) => Entry[], success: string) {
-    const next = await journalTransaction(previous => ({
-      ...previous, metAt: firstMeeting(previous), entries: update(previous.entries, previous),
-    }), storageScope);
+    let newReply: Entry | undefined;
+    const next = await journalTransaction(previous => {
+      const entries = update(previous.entries, previous);
+      const recent = entries.findLast(entry => entry.kind === 'chat');
+      if (entries.length > previous.entries.length && recent &&
+          recent.id !== previous.entries.findLast(entry => entry.kind === 'chat')?.id) newReply = recent;
+      return { ...previous, metAt: firstMeeting(previous), entries };
+    }, storageScope);
     setJournal(next);
+    if (newReply) setSpeech(newReply);
     setPendingRestore(undefined);
     setStatus(success);
   }
@@ -400,10 +442,19 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
     event.preventDefault();
     const text = message.trim();
     if (!text || activityDisabled) return;
+    wake();
     const translation = /(?:로\s*번역|번역\s*(?:해\s*줘|해\s*주세요|[:：]))/.test(text);
     setTool(undefined);
     setWeatherPrompt(false);
-    setWeather(undefined);
+    const motion = requestedReaction(text);
+    if (motion) {
+      void perform(async () => {
+        await save(previous => add(previous, { kind: 'chat', text: `나: ${text}\n${companionName}: ${motion.reply}` }), '');
+        setReaction({ kind: motion.kind });
+        setMessage('');
+      });
+      return;
+    }
     if (foodMenu(text)) {
       setShowFood(true);
       setMessage('');
@@ -434,13 +485,14 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
     setPlay(undefined);
     const forecast = translation ? undefined : weatherRequest(text);
     if (forecast) {
+      weatherQuestion.current = text;
       setError('');
       setStatus('');
       setMessage('');
       if (forecast.kind === 'nearby') setWeatherPrompt(true);
-      if (forecast.kind === 'clarify') setWeather({ text: '“부산 날씨”나 “내 주변 날씨”처럼 물어봐 주세요.' });
+      if (forecast.kind === 'clarify') showWeatherReply('“부산 날씨”나 “내 주변 날씨”처럼 물어봐 주세요.');
       if (forecast.kind === 'place') void perform(async () => {
-        setWeather({ text: await placeWeather(forecast.name), sourced: true });
+        showWeatherReply(await placeWeather(forecast.name), true);
       });
       return;
     }
@@ -499,6 +551,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
       }
       if (!answer && aiService && aiKey) {
         try {
+          setReaction({ kind: 'think', ongoing: true });
           const memories = !translation && (isPlaceRecommendation(text) || /내\s*(?:취향|선호).*(?:맞|반영|추천)/.test(text))
             ? entries.filter(entry => entry.kind === 'memory' && entry.value === 'ai').slice(-3).map(entry => entry.text)
             : [];
@@ -533,12 +586,22 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
     });
   }
 
+  function showWeatherReply(text: string, sourced = false) {
+    const entry: Entry = {
+      id: crypto.randomUUID(), at: Date.now(), kind: 'chat', text: `나: ${weatherQuestion.current}\n${companionName}: ${text}`,
+      citations: sourced ? [{ title: 'Open-Meteo', url: 'https://open-meteo.com/en/docs', at: text.length }] : undefined,
+    };
+    setSessionTurns(previous => [...previous, entry]);
+    setSpeech(entry);
+    setReaction({ kind: 'talk' });
+  }
+
   function lookUpWeather() {
     setWeatherPrompt(false);
     void perform(async () => {
       const coords = await weatherLocation();
       try {
-        setWeather({ text: await weatherAnswer(coords), sourced: true });
+        showWeatherReply(await weatherAnswer(coords), true);
       } catch {
         setError('날씨를 불러오지 못했어요. 잠시 후 다시 시도하거나 날씨 앱에서 확인해 주세요.');
       }
@@ -620,19 +683,45 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
   }
 
   return (
-    <main>
+    <main className="companion-app" data-view={view}>
       {!managedGoogle && (calendarClient || aiMode?.mode === 'google') && <Script id="google-identity" src="https://accounts.google.com/gsi/client"
         strategy="afterInteractive" onReady={() => setGoogleReady(true)} onError={() => setGoogleLoadError(true)} />}
       <header className="hero">
-        <CompanionAvatar key={appearance} appearance={appearance} size={age.size} reaction={reaction} />
         <div>
           <h1 className="break-all">{companionName}</h1>
           <p>{metAt === undefined ? age.stage : `${age.stage} · ${age.days === 0 ? '함께한 첫날' : '함께한 지 ' + age.days + '일'}`}</p>
           {current.mood && <p>{current.mood} · {current.affinity}</p>}
         </div>
+        <nav className="companion-view-switch" aria-label="화면 전환">
+          <button type="button" aria-pressed={view === 'character'} aria-controls="character-view"
+            onClick={() => { wake(); setView('character'); }}>캐릭터 화면</button>
+          <button type="button" aria-pressed={view === 'chat'} aria-controls="chat-view"
+            onClick={() => setView('chat')}>채팅 화면</button>
+        </nav>
       </header>
       <section className="card chat-room" aria-label="달북이와 대화">
-        <div className="conversation" ref={conversation} aria-live="polite">
+        <section id="character-view" className="character-stage" aria-label="캐릭터 공간" hidden={view !== 'character'}
+          onPointerDown={wake}>
+          {view === 'character' && <div className="character-walk" data-resting={reaction?.kind === 'doze' || undefined}>
+            <CompanionAvatar key={appearance} appearance={appearance} size={age.size} reaction={reaction} />
+            {visibleReaction && <span key={visibleReaction.kind} className="reaction-icon"
+              data-reaction={visibleReaction.kind} aria-hidden="true">{reactions[visibleReaction.kind].icon}</span>}
+          </div>}
+          <div className="character-speech" aria-live="polite">
+            {journal && metAt === undefined ? <div className="stage-bubble">
+              <p>안녕하세요! 저는 {companionName}예요. 우리 천천히 친해져요.</p>
+              <button type="button" className="mt-2" disabled={disabled} onClick={meet}>처음 인사하기</button>
+            </div> : speech && <div className="stage-bubble stage-bubble-reply">
+              <button type="button" className="stage-bubble-close" aria-label="말풍선 닫기"
+                onClick={() => setSpeech(undefined)}>×</button>
+              <div className="stage-bubble-body" key={speech.id} tabIndex={0}>
+                <CitedAnswer answer={conversationParts(speech).answer} citations={speech.citations}
+                  placeRecommendation={isPlaceRecommendation(conversationParts(speech).question)} />
+              </div>
+            </div>}
+          </div>
+        </section>
+        <div id="chat-view" className="conversation" ref={conversation} aria-live="polite" hidden={view !== 'chat'}>
           <div className="chat-bubble companion">
             <p>{metAt === undefined
               ? `안녕하세요! 저는 ${companionName}예요. 우리 천천히 친해져요.`
@@ -640,8 +729,13 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
             {journal && metAt === undefined &&
               <button type="button" className="mt-2" disabled={disabled} onClick={meet}>처음 인사하기</button>}
           </div>
+          {chatEntries.length > chatLimit && <button type="button" className="secondary mt-2" onClick={() => {
+            const panel = conversation.current;
+            if (panel) previousScroll.current = { height: panel.scrollHeight, top: panel.scrollTop };
+            setChatLimit(limit => limit + 24);
+          }}>이전 대화 보기</button>}
           <ol className="chat" aria-label="최근 대화">
-            {entries.filter(entry => entry.kind === 'chat').slice(-8).map(entry => {
+            {chatEntries.slice(-chatLimit).map(entry => {
               const { question, answer } = conversationParts(entry);
               return <li key={entry.id} className="chat-turn">
                 <p className="chat-bubble user">{question}</p>
@@ -650,6 +744,18 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
               </li>;
             })}
           </ol>
+        </div>
+        <form className="composer" onSubmit={send}>
+          <label htmlFor="message" className="sr-only">{companionName}에게 할 말</label>
+          <div className="row">
+            <input id="message" value={message} maxLength={1000} disabled={activityDisabled}
+              placeholder={metAt === undefined ? '첫 인사 후 대화할 수 있어요'
+                : busy ? '답변을 준비하고 있어요' : `${companionName}에게 메시지 보내기`}
+              onChange={event => { wake(); setMessage(event.target.value); }} />
+            <button disabled={activityDisabled || !message.trim()}>보내기</button>
+          </div>
+        </form>
+        <div className="chat-actions" hidden={!showFood && !play && !weatherPrompt && !tool}>
           {showFood && <div className="chat-bubble companion">
             <p>{current.favoriteFood ? `${current.favoriteFood}를 자주 챙겨줘서 좋아요. 오늘은 뭘 줄까요?` : '어떤 간식을 줄까요?'}</p>
             <div className="row wrap mt-2">
@@ -671,13 +777,9 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
               <button disabled={busy} onClick={lookUpWeather}>위치 사용 허용</button>
               <button className="secondary" onClick={() => {
                 setWeatherPrompt(false);
-                setWeather({ text: '괜찮아요. “부산 날씨”처럼 지역을 알려 주세요.' });
+                showWeatherReply('괜찮아요. “부산 날씨”처럼 지역을 알려 주세요.');
               }}>건너뛰기</button>
             </div>
-          </div>}
-          {weather && <div className="chat-bubble companion">
-            <p>{weather.text}</p>
-            {weather.sourced && <a className="underline" href="https://open-meteo.com/en/docs">출처 Open-Meteo</a>}
           </div>}
           <div className="chat-tools" hidden={!tool}>
             {tool && <button type="button" className="secondary" aria-label="요청 도구 닫기"
@@ -921,16 +1023,6 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
               setStatus('보관 기록을 복원했어요. 복원 전의 기록도 이 브라우저에 보관했어요.');
             });
           }} />}
-        <form className="composer" onSubmit={send}>
-          <label htmlFor="message" className="sr-only">거북이에게 할 말</label>
-          <div className="row">
-            <input id="message" value={message} maxLength={1000} disabled={activityDisabled}
-              placeholder={metAt === undefined ? '첫 인사 후 대화할 수 있어요'
-                : busy ? '답변을 준비하고 있어요' : `${companionName}에게 메시지 보내기`}
-              onChange={event => setMessage(event.target.value)} />
-            <button disabled={activityDisabled || !message.trim()}>보내기</button>
-          </div>
-        </form>
       </section>
       <div className="feedback" aria-live="polite">
         {status && <p role="status">{status}</p>}

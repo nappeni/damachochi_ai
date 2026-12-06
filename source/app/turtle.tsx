@@ -3,8 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Group, Material } from 'three';
 import { appearances, type Appearance } from '../lib/appearance';
+import { reactions, type Reaction, type ReactionKind } from '../lib/character-reactions';
 
-export type Reaction = { kind: 'wave' | 'talk' | 'feed' | 'play' | 'rest' };
 
 const palettes: Record<Appearance, [body: number, face: number, markings: number]> = {
   turtle: [0x9dc98b, 0xb9da98, 0x4b8054],
@@ -209,7 +209,11 @@ export default function CompanionAvatar({ size, reaction, appearance }: {
         new three.Vector3(0, -0.20, 0.52),
         new three.Vector3(0.09, -0.11, 0.487),
       ), 10, 0.012, 6);
-      head.add(new three.Mesh(smile, eye));
+      const mouth = new three.Mesh(smile, eye);
+      head.add(mouth);
+      const mouthOpen = sphere(head, eye, [0, -0.15, 0.508], [0.07, 0.022, 0.012]);
+      const tears = [-1, 1].map(side =>
+        sphere(head, gleam, [side * 0.25, -0.09, 0.446], [0.034, 0.062, 0.022]));
 
       const media = window.matchMedia('(prefers-reduced-motion: reduce)');
       let previous: Reaction | undefined;
@@ -222,25 +226,50 @@ export default function CompanionAvatar({ size, reaction, appearance }: {
           reactedAt = time;
         }
         const elapsed = time - reactedAt;
-        const wave = !media.matches && previous?.kind === 'wave' && elapsed < 2.3;
-        const talk = !media.matches && previous?.kind === 'talk' && elapsed < 1.1;
-        const feed = !media.matches && previous?.kind === 'feed' && elapsed < 1.65;
-        const play = !media.matches && previous?.kind === 'play' && elapsed < 1.65;
-        const rest = !media.matches && previous?.kind === 'rest' && elapsed < 2.6;
+        const active = (kind: ReactionKind) => !media.matches && previous?.kind === kind &&
+          (previous.ongoing || !reactions[kind].duration || elapsed * 1000 < reactions[kind].duration);
+        const wave = active('wave');
+        const talk = active('talk');
+        const feed = active('feed');
+        const play = active('play');
+        const rest = active('rest');
+        const laugh = active('laugh');
+        const cry = active('cry');
+        const think = active('think');
+        const doze = active('doze');
+        const jump = active('jump');
+        const clap = active('clap');
+        const heart = active('heart');
         const ease = (duration: number) => Math.sin(Math.PI * elapsed / duration);
         const blink = time % 5.3;
         const glance = time % 16;
         const glanceAmount = glance > 12 && glance < 14 ? Math.sin((glance - 12) * Math.PI / 2) * 0.32 : 0;
         pet.scale.setScalar(0.74 + Math.max(0, Math.min(1, (current.size - 26) / 30)) * 0.26);
-        pet.position.y = play ? Math.abs(Math.sin(elapsed * 8)) * ease(1.65) * 0.32 : Math.sin(time * 2) * (fish ? 0.09 : 0.035);
-        pet.rotation.y = Math.sin(time * 0.9) * 0.085;
+        pet.position.y = jump ? Math.abs(Math.sin(elapsed * 5.6)) * ease(2.3) * 0.47
+          : play || laugh ? Math.abs(Math.sin(elapsed * 8)) * ease(laugh ? 2.8 : 1.7) * 0.27
+          : Math.sin(time * (doze ? 0.75 : 2)) * (fish ? 0.09 : 0.035);
+        pet.rotation.y = Math.sin(time * (doze ? 0.3 : 0.9)) * 0.085;
         if (movingTail) movingTail.rotation.y = Math.sin(time * 7) * 0.28;
-        forefeet[1].rotation.z = wave ? Math.sin(elapsed * 8) * 0.28 + 0.48 : 0;
-        for (const eyeGroup of eyes) eyeGroup.scale.y = rest ? 1 - ease(2.6) * 0.9
-          : blink > 5.08 ? 1 - Math.sin((blink - 5.08) / 0.22 * Math.PI) * 0.9 : 1;
+        const applause = clap ? 0.48 + Math.sin(elapsed * 18) * 0.28 : 0;
+        forefeet[0].rotation.z = -applause;
+        forefeet[1].rotation.z = wave ? Math.sin(elapsed * 8) * 0.28 + 0.48 : applause;
+        for (const eyeGroup of eyes) eyeGroup.scale.y = doze ? 0.12 + (Math.sin(elapsed * 1.8) + 1) * 0.13
+          : rest ? 1 - ease(2.7) * 0.9 : laugh || cry ? 0.36
+            : blink > 5.08 ? 1 - Math.sin((blink - 5.08) / 0.22 * Math.PI) * 0.9 : 1;
         head.rotation.x = feed ? (0.11 + Math.sin(elapsed * 17) * 0.14) * ease(1.65)
-          : rest ? 0.18 * ease(2.6) : talk ? Math.sin(elapsed * 16) * 0.12 : Math.sin(time * 2) * 0.04;
-        head.rotation.y = glanceAmount;
+          : doze ? 0.2 + Math.sin(elapsed * 1.8) * 0.14 : rest ? 0.18 * ease(2.7)
+            : talk ? Math.sin(elapsed * 16) * 0.12 : Math.sin(time * 2) * 0.04;
+        head.rotation.y = think ? Math.sin(elapsed * 1.7) * 0.24 : glanceAmount;
+        head.rotation.z = think ? 0.15 + Math.sin(elapsed * 1.6) * 0.08 : heart ? 0.18 * ease(2.6) : 0;
+        mouthOpen.visible = Boolean(talk || feed || laugh);
+        mouthOpen.scale.y = laugh ? 0.042 : (Math.sin(elapsed * 16) + 1.5) * 0.014;
+        mouth.visible = !mouthOpen.visible;
+        mouth.scale.y = cry ? -1 : 1;
+        mouth.position.y = cry ? -0.28 : 0;
+        for (const tear of tears) {
+          tear.visible = Boolean(cry);
+          tear.position.y = -0.09 - (elapsed % 0.9) * 0.22;
+        }
         renderer.render(scene, camera);
       };
       const resize = new ResizeObserver(() => {
