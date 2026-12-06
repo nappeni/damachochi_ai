@@ -1,5 +1,5 @@
 import { gameNames, type GameName } from './play.ts';
-import { careActionIsValid, careActions, careDay, type CareAction } from './care.ts';
+import { careActionIsValid, careActions, careDay, foods, type CareAction, type Food } from './care.ts';
 
 const lessons = ['간결하게', '차분하게', '결론부터'] as const;
 export type Lesson = typeof lessons[number];
@@ -23,9 +23,10 @@ export function validCitation(value: unknown): value is Citation {
 export type Entry = {
   id: string;
   at: number;
-  kind: 'lesson' | 'activity' | 'chat' | 'play' | 'care';
+  kind: 'lesson' | 'activity' | 'chat' | 'play' | 'care' | 'memory';
   text: string;
-  value?: Lesson | Activity | GameName | CareAction;
+  value?: Lesson | Activity | GameName | CareAction | 'ai';
+  food?: Food;
   undone?: boolean;
   citations?: Citation[];
 };
@@ -37,8 +38,8 @@ export const emptyJournal: Journal = { version: 1, entries: [] };
 export function journalSnapshot(journal: Journal) {
   return JSON.stringify({
     version: journal.version,
-    entries: journal.entries.map(({ id, at, kind, text, value, undone, citations }) => ({
-      id, at, kind, text, value, undone, citations: citations?.map(({ url, title, at }) => ({ url, title, at })),
+    entries: journal.entries.map(({ id, at, kind, text, value, undone, citations, food }) => ({
+      id, at, kind, text, value, undone, citations: citations?.map(({ url, title, at }) => ({ url, title, at })), food,
     })),
     companionName: journal.companionName,
     metAt: journal.metAt,
@@ -70,6 +71,7 @@ export function profile(journal: Journal, now: number) {
   };
   const playDays: Record<GameName, Set<number>> = { chain: new Set(), questions: new Set() };
   const caredDays = new Set<number>();
+  const foodDays: Record<Food, Set<number>> = { 상추: new Set(), 치커리: new Set(), 청경채: new Set() };
   let mood: string | undefined;
   let lastCareAt = -Infinity;
   for (const entry of active) {
@@ -81,6 +83,7 @@ export function profile(journal: Journal, now: number) {
     }
     if (entry.kind === 'care' && careActionIsValid(entry.value)) {
       caredDays.add(date);
+      if (entry.value === 'feed' && entry.food && Object.hasOwn(foodDays, entry.food)) foodDays[entry.food].add(date);
       if (date === careDay(now) && entry.at >= lastCareAt) {
         mood = careActions[entry.value].mood;
         lastCareAt = entry.at;
@@ -95,6 +98,7 @@ export function profile(journal: Journal, now: number) {
   const favoriteGame = playDays.chain.size >= playDays.questions.size ? 'chain' : 'questions';
   const gameCount = playDays[favoriteGame].size;
   const hasGameHobby = days >= 14 && gameCount >= 3 && gameCount >= count;
+  const favoriteFood = foods.reduce((best, food) => foodDays[food].size > foodDays[best].size ? food : best, foods[0]);
   const hasHobby = days >= 14 && count >= 3;
   const hasJob = days >= 30 && count >= 10;
   return {
@@ -105,6 +109,7 @@ export function profile(journal: Journal, now: number) {
       : caredDays.size >= 3 ? '조금 더 가까워졌어요'
       : caredDays.size ? '친해지는 중' : '첫 만남',
     mood,
+    favoriteFood: foodDays[favoriteFood].size >= 2 ? favoriteFood : undefined,
     lessonReason: lesson?.text,
     activityReason: hasGameHobby ? `${gameNames[favoriteGame]} 놀이 ${gameCount}일`
       : hasHobby ? `${activities[favorite].label} 활동 ${count}일` : undefined,
@@ -144,11 +149,14 @@ export function validateJournal(value: unknown): Journal {
       throw new Error('백업 기록이 손상되었습니다.');
     }
     const valid = (entry.kind === 'chat' && entry.value === undefined) ||
+      (entry.kind === 'memory' && (entry.value === undefined || entry.value === 'ai') && entry.text.length <= 280 && Boolean(entry.text.trim())) ||
       (entry.kind === 'play' && typeof entry.value === 'string' && Object.hasOwn(gameNames, entry.value)) ||
       (entry.kind === 'care' && careActionIsValid(entry.value)) ||
       (entry.kind === 'lesson' && lessons.some(lesson => lesson === entry.value)) ||
       (entry.kind === 'activity' && typeof entry.value === 'string' && Object.hasOwn(activities, entry.value));
-    if (!valid) throw new Error('지원하지 않는 기록이 있습니다.');
+    if (!valid || (entry.food !== undefined && !(entry.kind === 'care' && entry.value === 'feed' && foods.includes(entry.food)))) {
+      throw new Error('지원하지 않는 기록이 있습니다.');
+    }
     ids.add(entry.id);
   }
   return journal;

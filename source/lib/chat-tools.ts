@@ -3,12 +3,18 @@ import { isPlaceRecommendation } from './place-recommendation';
 export type ChatTool =
   | { kind: 'calendar'; action: 'view' | 'add' | 'edit' | 'delete'; period: 'week' | 'month' }
   | { kind: 'place'; query: string; nearby: boolean }
+  | { kind: 'memory'; text?: string }
   | { kind: 'document'; action: 'create' | 'edit'; instruction: string }
   | { kind: 'backup'; action: 'export' | 'restore' }
   | { kind: 'growth'; action: 'name' | 'teach' | 'history' };
 
 export function chatTool(message: string): ChatTool | undefined {
   const text = message.trim();
+  if (/^(?:내\s*기억|장기\s*기억|기억한\s*(?:내용|것)|저장한\s*취향)(?:\s*(?:보여\s*줘|관리해\s*줘|알려\s*줘))?[?!.\s]*$/.test(text)) {
+    return { kind: 'memory' };
+  }
+  const memory = text.match(/^(?:달북이야[\s,]*)?(?:기억해\s*줘|기억해|내\s*취향\s*저장)(?:\s*[:：]\s*|\s+)?([\s\S]*)$/);
+  if (memory) return { kind: 'memory', text: memory[1].trim().slice(0, 280) };
   if (/(?:백업|저장한 기록).*(?:복원|가져오|불러오)|기록.*복원/.test(text)) return { kind: 'backup', action: 'restore' };
   if (/^(?:암호화\s*)?백업(?:[?!.\s]*$|.*(?:해|만들|저장|내보내|다운로드))|기록.*백업/.test(text)) {
     return { kind: 'backup', action: 'export' };
@@ -49,5 +55,6 @@ export function toolIntro(tool: ChatTool) {
       : '어떤 문서를 만들까요? 초안을 확인한 뒤 저장 위치를 정할 수 있어요.';
     case 'backup': return tool.action === 'restore' ? '백업 파일과 암호를 선택해 주세요. 현재 기록을 교체하기 전에 한 번 더 확인해요.' : '백업에 사용할 암호를 정하면 지금 기록을 내려받을 수 있어요.';
     case 'growth': return tool.action === 'name' ? '새 이름을 적어 주세요.' : tool.action === 'teach' ? '원하는 답변 방식이나 함께한 활동을 골라 주세요.' : '지금까지 함께한 기록이에요.';
+    case 'memory': return '기억할 내용을 확인해 주세요.';
   }
 }

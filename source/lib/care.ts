@@ -5,6 +5,17 @@ export const careActions = {
 } as const;
 
 export type CareAction = keyof typeof careActions;
+export const foods = ['상추', '치커리', '청경채'] as const;
+export type Food = typeof foods[number];
+
+export function careFood(text: string) {
+  const compact = text.replace(/[\s,.?!~]/g, '').replace(/^달북이야/, '');
+  return foods.find(food => new RegExp(`^${food}(?:을|를)?(?:줄게|줘|먹어|먹을래|챙겨줄게)(?:요)?$`).test(compact));
+}
+
+export function foodMenu(text: string) {
+  return /^(?:달북이야[\s,]*)?(?:먹이|간식)\s*(?:고르기|골라줘|선택|뭐\s*줄까|뭐\s*있어)[?!.\s]*$/.test(text);
+}
 
 export function careRequest(value: string): CareAction | undefined {
   const text = value.replace(/[\s,.?!~]/g, '').replace(/^달북이야/, '');

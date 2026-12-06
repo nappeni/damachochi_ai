@@ -11,6 +11,7 @@ import { journalTransaction, restoreConflictArchive } from '../lib/storage';
 import { calculationAnswer, exchangeAnswer, parseConversion, placeWeather, todayAnswer, weatherAnswer, weatherLocation, weatherRequest } from '../lib/quick-answers';
 import Calendar from './calendar';
 import GoogleDocument from './google-document';
+import MemoryPanel from './memory-panel';
 import PlaceSearch from './place-search';
 import Turtle, { type Reaction } from './turtle';
 import GoogleSignIn from './google-sign-in';
@@ -20,7 +21,7 @@ import { useJournalSync } from './use-journal-sync';
 import { SyncArchivePreview, SyncConflictPanel } from './sync-conflict';
 import { beginGame, gameNames, playRequest, playTurn, type Game, type GameName } from '../lib/play';
 import { isPlaceRecommendation, kakaoSearchLink, recommendationPlaces } from '../lib/place-recommendation';
-import { careActions, careRequest } from '../lib/care';
+import { careActions, careFood, careRequest, foodMenu, foods, type CareAction, type Food } from '../lib/care';
 
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 const aiService = process.env.NEXT_PUBLIC_DALBUKI_AI_URL?.replace(/\/$/, '');
@@ -61,14 +62,15 @@ function conversationParts(entry: Entry) {
 }
 
 async function askAI(key: string, providerKey: string, message: string, history: AiTurn[], preference: string,
-  document?: { mode: 'document-create' } | { mode: 'document-edit'; excerpt: string; consent: true }) {
+  options?: { mode: 'document-create' } | { mode: 'document-edit'; excerpt: string; consent: true }
+    | { mode: 'translation' } | { memories: string[]; memoryConsent: true }) {
   const response = await fetch(aiService + '/chat', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json', Authorization: 'Bearer ' + key,
       ...(providerKey ? { 'X-OpenAI-Key': providerKey } : {}),
     },
-    body: JSON.stringify({ message, history, preference, ...document }),
+    body: JSON.stringify({ message, history, preference, ...options }),
     signal: AbortSignal.timeout(85_000),
   });
   const result = await response.json();
@@ -222,6 +224,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
   const conversation = useRef<HTMLDivElement>(null);
   const [tool, setTool] = useState<ChatTool>();
   const [play, setPlay] = useState<Game | 'choose'>();
+  const [showFood, setShowFood] = useState(false);
   const storageScope = session?.scope ?? 'current';
   const sync = useJournalSync(aiService, session?.credential, session?.syncEnabled ?? false, storageScope, journal, setJournal);
   const needsProviderKey = aiMode?.mode === 'google' && aiMode.byok;
@@ -365,24 +368,40 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
     void perform(() => savePlay('그만하자', result.reply, undefined, result.completed ? play.name : undefined));
   }
 
+  function giveCare(text: string, care: CareAction, food?: Food) {
+    const action = careActions[care];
+    const replyText = food ? (food === current.favoriteFood
+      ? `${food}, 제일 좋아하는 간식이에요! 또 챙겨줬네요.`
+      : `${food} 잘 먹을게요. 골라줘서 고마워요!`) : action.reply;
+    void perform(async () => {
+      await save(previous => add(add(previous, {
+        kind: 'chat', text: `나: ${text}\n${companionName}: ${replyText}`,
+      }), { kind: 'care', value: care, food, text: food ? `${food} 먹이 주기` : action.label }), '');
+      setNow(Date.now());
+      setReaction({ kind: care });
+      setMessage('');
+      setShowFood(false);
+    });
+  }
+
   function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = message.trim();
     if (!text || activityDisabled) return;
+    const translation = /(?:로\s*번역|번역\s*(?:해\s*줘|해\s*주세요|[:：]))/.test(text);
     setTool(undefined);
     setWeatherPrompt(false);
     setWeather(undefined);
-    const care = careRequest(text);
+    if (foodMenu(text)) {
+      setShowFood(true);
+      setMessage('');
+      return;
+    }
+    setShowFood(false);
+    const food = careFood(text);
+    const care = food ? 'feed' : careRequest(text);
     if (care) {
-      const action = careActions[care];
-      void perform(async () => {
-        await save(previous => add(add(previous, {
-          kind: 'chat', text: `나: ${text}\n${companionName}: ${action.reply}`,
-        }), { kind: 'care', value: care, text: action.label }), '');
-        setNow(Date.now());
-        setReaction({ kind: care });
-        setMessage('');
-      });
+      giveCare(text, care, food);
       return;
     }
     const requestedGame = playRequest(text);
@@ -401,7 +420,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
       return;
     }
     setPlay(undefined);
-    const forecast = weatherRequest(text);
+    const forecast = translation ? undefined : weatherRequest(text);
     if (forecast) {
       setError('');
       setStatus('');
@@ -414,7 +433,12 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
       return;
     }
     void perform(async () => {
-      const requestedTool = chatTool(text);
+      const requestedTool = translation ? undefined : chatTool(text);
+      if (requestedTool?.kind === 'memory') {
+        setTool(requestedTool);
+        setMessage('');
+        return;
+      }
       if (requestedTool) {
         await save(previous => add(previous, {
           kind: 'chat', text: `나: ${text}\n${companionName}: ${toolIntro(requestedTool)}`,
@@ -435,7 +459,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
       if (/^(?:달북이야[\s,]*)?(?:뭘|뭐(?:를)?)\s*(?:할\s*수\s*있어(?:요)?|해\s*줄\s*수\s*있어(?:요)?)[?!.\s]*$/.test(text)) {
         answer = '“이번 주 일정 알려줘”, “근처 약국 찾아줘”, “성장 기록 보여줘”처럼 말해 보세요. “같이 놀자”라고 하면 게임도 할 수 있어요.';
       }
-      const conversion = parseConversion(text) ??
+      const conversion = translation ? undefined : parseConversion(text) ??
         (/^(?:오늘\s*)?(?:달러|엔화?|유로|위안화?|파운드|[A-Za-z]{3})\s*환율[?\s]*$/i.test(text)
           ? parseConversion('1 ' + text.replace(/오늘\s*|\s*환율[?\s]*$/g, '') + ' 원') : undefined);
       if (conversion) {
@@ -444,9 +468,9 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
         } catch {
           answer = '기준 환율을 가져오지 못했어요. 통화 이름을 확인하거나 잠시 후 다시 요청해 주세요.';
         }
-      } else if (/오늘\s*(?:날짜|몇\s*월|며칠|무슨\s*요일)|지금\s*(?:날짜|며칠)/.test(text)) {
+      } else if (!translation && /오늘\s*(?:날짜|몇\s*월|며칠|무슨\s*요일)|지금\s*(?:날짜|며칠)/.test(text)) {
         answer = todayAnswer();
-      } else {
+      } else if (!translation) {
         try {
           answer = calculationAnswer(text);
         } catch (reason) {
@@ -463,11 +487,17 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
       }
       if (!answer && aiService && aiKey) {
         try {
-          const result = await askAI(aiKey, providerKey, text, aiHistory, current.personality);
+          const memories = !translation && (isPlaceRecommendation(text) || /내\s*(?:취향|선호).*(?:맞|반영|추천)/.test(text))
+            ? entries.filter(entry => entry.kind === 'memory' && entry.value === 'ai').slice(-3).map(entry => entry.text)
+            : [];
+          const result = await askAI(aiKey, providerKey, text, translation ? [] : aiHistory, current.personality,
+            translation ? { mode: 'translation' } : memories.length ? { memories, memoryConsent: true } : undefined);
           answer = result.text;
           citations = result.citations;
-          setAiHistory(previous => [...previous, { role: 'user' as const, content: text.slice(0, 900) },
-            { role: 'assistant' as const, content: result.text.slice(0, 900) }].slice(-6));
+          if (!memories.length && !translation) {
+            setAiHistory(previous => [...previous, { role: 'user' as const, content: text.slice(0, 900) },
+              { role: 'assistant' as const, content: result.text.slice(0, 900) }].slice(-6));
+          }
         } catch (reason) {
           if (reason instanceof AIAuthenticationError) {
             if (onSignOut) {
@@ -608,6 +638,13 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
               </li>;
             })}
           </ol>
+          {showFood && <div className="chat-bubble companion">
+            <p>{current.favoriteFood ? `${current.favoriteFood}를 자주 챙겨줘서 좋아요. 오늘은 뭘 줄까요?` : '어떤 간식을 줄까요?'}</p>
+            <div className="row wrap mt-2">
+              {foods.map(food => <button type="button" key={food} disabled={activityDisabled}
+                onClick={() => giveCare(food + ' 줄게', 'feed', food)}>{food}</button>)}
+            </div>
+          </div>}
           {play === 'choose' && <div className="row wrap my-2" aria-label="함께할 게임">
             <button type="button" className="secondary" disabled={activityDisabled} onClick={() => chooseGame('chain')}>끝말잇기</button>
             <button type="button" className="secondary" disabled={activityDisabled} onClick={() => chooseGame('questions')}>스무고개</button>
@@ -680,9 +717,9 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
                 </section>}
                 {tool.action === 'history' && <section className="chat-tool-controls">
                   <h2>성장 기록</h2>
-                  {!entries.some(entry => entry.kind !== 'chat') && <p className="hint">교육하거나 모의 업무를 함께하면 기록이 생깁니다.</p>}
+                  {!entries.some(entry => entry.kind !== 'chat' && entry.kind !== 'memory') && <p className="hint">교육하거나 함께 활동하면 기록이 생깁니다.</p>}
                   <ol className="history">
-                    {entries.filter(entry => entry.kind !== 'chat').toReversed().map(entry => (
+                    {entries.filter(entry => entry.kind !== 'chat' && entry.kind !== 'memory').toReversed().map(entry => (
                       <li key={entry.id}>
                         <div><strong>{entry.text}</strong><small>{dateFormat.format(entry.at)}{entry.undone ? ' · 되돌림' : ''}</small></div>
                         <div className="row">
@@ -715,6 +752,27 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
                 googleLoadError={managedGoogle?.googleLoadError ?? googleLoadError}
                 request={tool?.kind === 'calendar' ? tool : undefined} credential={session?.credential} />
             </div>
+            {tool?.kind === 'memory' && <MemoryPanel key={tool.text ?? 'list'} initial={tool.text ?? ''}
+              entries={entries.filter(entry => entry.kind === 'memory').toReversed()} disabled={disabled}
+              save={async (id, text, useAI) => {
+                let success = false;
+                await perform(async () => {
+                  await save(previous => {
+                    const value = useAI ? 'ai' : undefined;
+                    if (id) {
+                      if (!previous.some(entry => entry.id === id && entry.kind === 'memory')) throw new Error('기억이 이미 변경됐어요.');
+                      return previous.map(entry => entry.id === id ? { ...entry, text, value } : entry);
+                    }
+                    return add(previous, { kind: 'memory', text, value });
+                  }, '기억을 저장했어요.');
+                  success = true;
+                });
+                return success;
+              }}
+              remove={async id => {
+                await perform(() => save(previous => previous.filter(entry => entry.id !== id || entry.kind !== 'memory'),
+                  '현재 기록에서 이 기억을 삭제했어요.'));
+              }} />}
             {tool?.kind === 'document' && <GoogleDocument key={tool.action + tool.instruction} instruction={tool.instruction} action={tool.action}
               credential={session?.credential} scope={storageScope}
               clientId={aiMode?.mode === 'google' ? aiMode.clientId : calendarClient}
