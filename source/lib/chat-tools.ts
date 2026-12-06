@@ -1,4 +1,9 @@
 import { isPlaceRecommendation } from './place-recommendation';
+import { appearances } from './appearance';
+
+const namedAppearanceRequest = new RegExp(
+  `(?:${Object.values(appearances).map(({ label }) => label).join('|')}|팬더|거북)로\\s*(?:바꿔|변경|변신)`,
+);
 
 export type ChatTool =
   | { kind: 'calendar'; action: 'view' | 'add' | 'edit' | 'delete'; period: 'week' | 'month' }
@@ -20,7 +25,7 @@ export function chatTool(message: string): ChatTool | undefined {
     return { kind: 'backup', action: 'export' };
   }
   if (/이름.*(?:바꾸|변경|바꿔)/.test(text)) return { kind: 'growth', action: 'name' };
-  if (/(?:외형|캐릭터|모습).*(?:바꾸|변경|바꿔|선택|고르|꾸미)|(?:거북이?|토끼|고양이)로\s*(?:바꿔|변경|변신)/.test(text)) {
+  if (/(?:외형|캐릭터|모습).*(?:바꾸|변경|바꿔|선택|고르|꾸미)/.test(text) || namedAppearanceRequest.test(text)) {
     return { kind: 'growth', action: 'appearance' };
   }
   if (/(?:말투|답변 방식).*(?:가르치|설정|바꾸|변경|바꿔)|함께한 활동.*기록/.test(text)) return { kind: 'growth', action: 'teach' };
