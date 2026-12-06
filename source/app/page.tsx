@@ -7,25 +7,27 @@ import {
   activities, defaultCompanionName, emptyJournal, firstMeeting, growth, lessons, maximumCompanionNameLength, profile, reply, validCitation,
   type Activity, type Citation, type Entry, type Journal, type Lesson,
 } from '../lib/companion';
-import { adoptGuestJournal, hasCompanion, journalTransaction } from '../lib/storage';
+import { journalTransaction } from '../lib/storage';
 import { calculationAnswer, exchangeAnswer, parseConversion, placeWeather, todayAnswer, weatherAnswer, weatherLocation, weatherRequest } from '../lib/quick-answers';
 import Calendar from './calendar';
 import GoogleDocument from './google-document';
 import PlaceSearch from './place-search';
-import Turtle from './turtle';
+import Turtle, { type Reaction } from './turtle';
 import GoogleSignIn from './google-sign-in';
 import { cleanAssistantOutput } from '../lib/assistant-output';
 import { chatTool, toolIntro, type ChatTool } from '../lib/chat-tools';
 import { useJournalSync } from './use-journal-sync';
 import { beginGame, gameNames, playRequest, playTurn, type Game, type GameName } from '../lib/play';
 import { isPlaceRecommendation, kakaoSearchLink, recommendationPlaces } from '../lib/place-recommendation';
+import { careActions, careRequest } from '../lib/care';
 
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 const aiService = process.env.NEXT_PUBLIC_DALBUKI_AI_URL?.replace(/\/$/, '');
 const calendarClient = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
+const syncPreference = 'dalbuki:sync-enabled';
 type AiMode = { mode: 'key' } | { mode: 'google'; clientId: string; byok: boolean; hosted?: boolean };
 type AiTurn = { role: 'user' | 'assistant'; content: string };
-type GoogleSession = { credential: string; scope: string };
+type GoogleSession = { credential: string; scope: string; syncEnabled: boolean };
 class AIAuthenticationError extends Error {}
 
 function CitedAnswer({ answer, citations = [], placeRecommendation = false }: {
@@ -85,6 +87,12 @@ export default function Home() {
   const [googleLoadError, setGoogleLoadError] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [loginError, setLoginError] = useState('');
+  const [syncEnabled, setSyncEnabled] = useState(true);
+
+  useEffect(() => {
+    try { setSyncEnabled(localStorage.getItem(syncPreference) !== 'false'); }
+    catch { /* The login choice still applies to this session. */ }
+  }, []);
 
   useEffect(() => {
     if (!aiService) return;
@@ -115,7 +123,7 @@ export default function Home() {
         setLoginError(result.error ?? '로그인을 완료하지 못했어요. 잠시 후 다시 시도해 주세요.');
         return;
       }
-      setSession({ credential, scope: 'google:' + result.account });
+      setSession({ credential, scope: 'google:' + result.account, syncEnabled });
     } catch {
       setLoginError('달북이 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.');
     } finally {
@@ -154,8 +162,20 @@ export default function Home() {
           </div>
           <div className="login-actions">
           {checking && <p role="status">달북이 서버에 연결하고 있어요.</p>}
-          {hosted && !googleLoadError &&
-            <GoogleSignIn clientId={mode.clientId} ready={googleReady} disabled={signingIn} onCredential={signIn} />}
+          {hosted && !googleLoadError && <>
+            <label className="login-sync">
+              <input type="checkbox" checked={syncEnabled} disabled={signingIn}
+                onChange={event => {
+                  const enabled = event.target.checked;
+                  setSyncEnabled(enabled);
+                  try { localStorage.setItem(syncPreference, String(enabled)); }
+                  catch { /* The login choice still applies to this session. */ }
+                }} />
+              <span>다른 기기에서 이어가기</span>
+            </label>
+            <p className="hint">선택하면 이전 기록을 포함한 대화·성장·캐릭터 설정이 계정별로 Render 서버에 저장돼요.</p>
+            <GoogleSignIn clientId={mode.clientId} ready={googleReady} disabled={signingIn} onCredential={signIn} />
+          </>}
           {signingIn && <p role="status">Google 로그인을 확인하고 있어요.</p>}
           {(loginError || googleLoadError) && <p role="alert">{loginError || 'Google 로그인 화면을 불러오지 못했어요. 새로고침해 주세요.'}</p>}
           {!mode && !checking && <button onClick={() => {
@@ -177,7 +197,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
   const [message, setMessage] = useState('');
   const [weatherPrompt, setWeatherPrompt] = useState(false);
   const [weather, setWeather] = useState<{ text: string; sourced?: boolean }>();
-  const [reaction, setReaction] = useState<{ kind: 'wave' | 'talk' }>();
+  const [reaction, setReaction] = useState<Reaction>();
   const [aiKey, setAiKey] = useState(session?.credential ?? '');
   const [aiKeyDraft, setAiKeyDraft] = useState('');
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
@@ -201,9 +221,8 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
   const conversation = useRef<HTMLDivElement>(null);
   const [tool, setTool] = useState<ChatTool>();
   const [play, setPlay] = useState<Game | 'choose'>();
-  const [guestAvailable, setGuestAvailable] = useState(false);
   const storageScope = session?.scope ?? 'current';
-  const sync = useJournalSync(aiService, session?.credential, storageScope, journal, setJournal);
+  const sync = useJournalSync(aiService, session?.credential, session?.syncEnabled ?? false, storageScope, journal, setJournal);
   const needsProviderKey = aiMode?.mode === 'google' && aiMode.byok;
   const aiConnected = Boolean(aiKey && (!needsProviderKey || providerKey));
 
@@ -234,15 +253,9 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
     let active = true;
     const refresh = () => {
       setNow(Date.now());
-      void journalTransaction(undefined, storageScope).then(async data => {
+      void journalTransaction(undefined, storageScope).then(data => {
         if (!active) return;
         setJournal(data);
-        if (storageScope !== 'current' && !hasCompanion(data)) {
-          const guest = await journalTransaction();
-          if (active) setGuestAvailable(hasCompanion(guest));
-        } else {
-          setGuestAvailable(false);
-        }
       }).catch(() => {
         if (active) setError('로컬 저장소를 열 수 없습니다. 브라우저 설정을 확인해 주세요.');
       });
@@ -358,6 +371,19 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
     setTool(undefined);
     setWeatherPrompt(false);
     setWeather(undefined);
+    const care = careRequest(text);
+    if (care) {
+      const action = careActions[care];
+      void perform(async () => {
+        await save(previous => add(add(previous, {
+          kind: 'chat', text: `나: ${text}\n${companionName}: ${action.reply}`,
+        }), { kind: 'care', value: care, text: action.label }), '');
+        setNow(Date.now());
+        setReaction({ kind: care });
+        setMessage('');
+      });
+      return;
+    }
     const requestedGame = playRequest(text);
     if (play && play !== 'choose') {
       const result = playTurn(play, text);
@@ -482,7 +508,6 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
       setJournal(await journalTransaction(previous => ({
         ...previous, metAt: firstMeeting(previous) ?? met,
       }), storageScope));
-      setGuestAvailable(false);
       setNow(met);
       setPendingRestore(undefined);
       setReaction({ kind: 'wave' });
@@ -545,7 +570,6 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
     if (!pendingRestore) return;
     void perform(async () => {
       setJournal(await journalTransaction(() => pendingRestore, storageScope));
-      setGuestAvailable(false);
       setNameDraft(undefined);
       setPendingRestore(undefined);
       setStatus('백업으로 복원했습니다.');
@@ -561,6 +585,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
         <div>
           <h1 className="break-all">{companionName}</h1>
           <p>{metAt === undefined ? age.stage : `${age.stage} · ${age.days === 0 ? '함께한 첫날' : '함께한 지 ' + age.days + '일'}`}</p>
+          {current.mood && <p>{current.mood} · {current.affinity}</p>}
         </div>
       </header>
       <section className="card chat-room" aria-label="달북이와 대화">
@@ -571,12 +596,6 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
               : '오늘은 무슨 이야기를 할까요? “뭘 할 수 있어?”라고 물어봐도 좋아요.'}</p>
             {journal && metAt === undefined &&
               <button type="button" className="mt-2" disabled={disabled} onClick={meet}>처음 인사하기</button>}
-            {guestAvailable && metAt === undefined && <button type="button" className="secondary mt-2" disabled={disabled}
-              onClick={() => void perform(async () => {
-                setJournal(await adoptGuestJournal(storageScope));
-                setGuestAvailable(false);
-                setStatus('이 브라우저의 이전 기록을 현재 계정에 옮겼어요.');
-              })}>이 브라우저의 기존 달북이 이어가기</button>}
           </div>
           <ol className="chat" aria-label="최근 대화">
             {entries.filter(entry => entry.kind === 'chat').slice(-8).map(entry => {
@@ -630,6 +649,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
                   <dl className="profile">
                     <div><dt>말투</dt><dd>{current.personality}</dd></div>
                     <div><dt>취미</dt><dd>{current.hobby}</dd></div>
+                    <div><dt>친밀도</dt><dd>{current.affinity}</dd></div>
                     <div><dt>직업</dt><dd>{current.job}</dd></div>
                   </dl>
                   {(current.lessonReason || current.activityReason) && (
@@ -786,16 +806,11 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
               </div>
             </form>}
         </div>}
-        {session && sync.status === 'consent' && (
-          <div className="sync-note">
-            <p>다른 기기에서 이어 쓸까요? 동기화를 켜면 대화, 성장 기록과 캐릭터 설정이 계정별로 서버에 저장돼요.</p>
-            <button type="button" className="secondary" onClick={sync.enable}>동기화 켜기</button>
-          </div>
-        )}
-        {session && sync.status !== 'consent' && (
+        {session && (
           <div className="sync-note" role="status">
             {sync.status === 'checking' && '계정 기록을 확인하고 있어요.'}
             {sync.status === 'saved' && '계정 기록 동기화됨'}
+            {sync.status === 'local' && '이 기기에만 저장 중'}
             {sync.status === 'conflict' && '다른 기기의 기록과 달라 이 기기의 변경을 별도로 보관했어요.'}
             {sync.status === 'expired' && '기록을 동기화하려면 Google에 다시 로그인해 주세요.'}
             {sync.status === 'limit' && '서버에 저장할 수 있는 기록 크기나 형식을 확인해 주세요.'}

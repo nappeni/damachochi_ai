@@ -78,17 +78,18 @@ export async function journalSyncTransaction(
 export async function adoptGuestJournal(scope: string) {
   if (scope === 'current') throw new Error('Google 계정으로 먼저 로그인해 주세요.');
   const db = await openDatabase();
-  return new Promise<Journal>((resolve, reject) => {
+  return new Promise<Journal | undefined>((resolve, reject) => {
     const transaction = db.transaction('journal', 'readwrite');
     const store = transaction.objectStore('journal');
     const guest = store.get('current');
     const account = store.get(scope);
     let result: Journal | undefined;
     transaction.onabort = () => reject(transaction.error ?? new Error('기록을 옮기지 못했어요.'));
-    transaction.oncomplete = () => result ? resolve(result) : reject(new Error('옮길 기록이 없거나 이미 계정 기록이 있어요.'));
+    transaction.oncomplete = () => resolve(result);
     account.onsuccess = () => {
       const previous = guest.result as Journal | undefined;
-      if (account.result || !previous || !hasCompanion(previous)) return;
+      const existing = account.result as Journal | undefined;
+      if ((existing && hasCompanion(existing)) || !previous || !hasCompanion(previous)) return;
       result = previous;
       store.put(previous, scope);
       store.delete('current');

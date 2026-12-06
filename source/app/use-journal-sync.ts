@@ -1,27 +1,27 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { hasCompanion, journalSyncTransaction, type SyncRecord } from '../lib/storage';
+import { adoptGuestJournal, hasCompanion, journalSyncTransaction, type SyncRecord } from '../lib/storage';
 import { journalSnapshot, type Journal } from '../lib/companion';
 
-type Status = 'checking' | 'consent' | 'saved' | 'conflict' | 'unavailable' | 'expired' | 'limit';
+type Status = 'checking' | 'local' | 'saved' | 'conflict' | 'unavailable' | 'expired' | 'limit';
 
 export function useJournalSync(
   endpoint: string | undefined,
   credential: string | undefined,
+  enabled: boolean,
   scope: string,
   journal: Journal | undefined,
   onJournal: (value: Journal) => void,
 ) {
   const [status, setStatus] = useState<Status>('checking');
-  const run = useRef<(consent?: boolean) => void>(() => {});
+  const run = useRef<() => void>(() => {});
 
   useEffect(() => {
     if (!endpoint || !credential) return;
     const controller = new AbortController();
     let busy = false;
     let queued = false;
-    let consentPending = false;
 
     async function request(body: object) {
       return fetch(endpoint + '/journal', {
@@ -36,20 +36,30 @@ export function useJournalSync(
       if (!controller.signal.aborted) setStatus(value);
     }
 
-    async function synchronize(consent = false) {
+    async function synchronize() {
       if (controller.signal.aborted) return;
       if (busy) {
         queued = true;
-        consentPending ||= consent;
         return;
       }
       busy = true;
       try {
+        if (!enabled) {
+          const adopted = await adoptGuestJournal(scope);
+          if (adopted && !controller.signal.aborted) onJournal(adopted);
+          return report('local');
+        }
         const response = await request({ action: 'read' });
         if (response.status === 401) return report('expired');
         if (!response.ok) return report('unavailable');
         const { record } = await response.json() as { record: SyncRecord | null };
-        const local = await journalSyncTransaction(scope);
+        let local = await journalSyncTransaction(scope);
+        if (!record && !local.baseline && !hasCompanion(local.journal) && !controller.signal.aborted) {
+          const adopted = await adoptGuestJournal(scope);
+          if (adopted && !controller.signal.aborted) onJournal(adopted);
+          local = await journalSyncTransaction(scope);
+        }
+        if (controller.signal.aborted) return;
         const current = journalSnapshot(local.journal);
         const dirty = local.baseline
           ? current !== journalSnapshot(local.baseline.journal)
@@ -67,10 +77,10 @@ export function useJournalSync(
         }
         if (record && local.baseline?.revision !== record.revision) return report('conflict');
         if (!record && local.baseline) return report('conflict');
-        if (!record && !consent) return report('consent');
+        if (!record && !dirty) return report('saved');
 
         const saved = await request({
-          action: 'save', revision: record?.revision ?? 0, journal: local.journal, consent,
+          action: 'save', revision: record?.revision ?? 0, journal: local.journal, consent: true,
         });
         if (saved.status === 409) { queued = true; return; }
         if (saved.status === 401) return report('expired');
@@ -87,16 +97,14 @@ export function useJournalSync(
       } finally {
         busy = false;
         if (queued && !controller.signal.aborted) {
-          const nextConsent = consentPending;
           queued = false;
-          consentPending = false;
-          void synchronize(nextConsent);
+          void synchronize();
         }
       }
     }
 
     const refresh = () => { void synchronize(); };
-    run.current = value => { void synchronize(value); };
+    run.current = refresh;
     const timer = window.setInterval(refresh, 60_000);
     window.addEventListener('focus', refresh);
     window.addEventListener('online', refresh);
@@ -107,11 +115,11 @@ export function useJournalSync(
       window.removeEventListener('online', refresh);
       run.current = () => {};
     };
-  }, [credential, endpoint, onJournal, scope]);
+  }, [credential, enabled, endpoint, onJournal, scope]);
 
   useEffect(() => {
     if (journal) run.current();
   }, [journal]);
 
-  return { status, enable: () => run.current(true), retry: () => run.current() };
+  return { status, retry: () => run.current() };
 }

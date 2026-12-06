@@ -1,4 +1,5 @@
 import { gameNames, type GameName } from './play.ts';
+import { careActionIsValid, careActions, careDay, type CareAction } from './care.ts';
 
 const lessons = ['간결하게', '차분하게', '결론부터'] as const;
 export type Lesson = typeof lessons[number];
@@ -22,9 +23,9 @@ export function validCitation(value: unknown): value is Citation {
 export type Entry = {
   id: string;
   at: number;
-  kind: 'lesson' | 'activity' | 'chat' | 'play';
+  kind: 'lesson' | 'activity' | 'chat' | 'play' | 'care';
   text: string;
-  value?: Lesson | Activity | GameName;
+  value?: Lesson | Activity | GameName | CareAction;
   undone?: boolean;
   citations?: Citation[];
 };
@@ -68,10 +69,23 @@ export function profile(journal: Journal, now: number) {
     research: new Set(), writing: new Set(), organizing: new Set(),
   };
   const playDays: Record<GameName, Set<number>> = { chain: new Set(), questions: new Set() };
+  const caredDays = new Set<number>();
+  let mood: string | undefined;
+  let lastCareAt = -Infinity;
   for (const entry of active) {
-    const date = Math.floor((entry.at + 32_400_000) / 86_400_000);
+    const date = careDay(entry.at);
     if (entry.kind === 'activity') activityDays[entry.value as Activity].add(date);
-    if (entry.kind === 'play') playDays[entry.value as GameName].add(date);
+    if (entry.kind === 'play') {
+      playDays[entry.value as GameName].add(date);
+      caredDays.add(date);
+    }
+    if (entry.kind === 'care' && careActionIsValid(entry.value)) {
+      caredDays.add(date);
+      if (date === careDay(now) && entry.at >= lastCareAt) {
+        mood = careActions[entry.value].mood;
+        lastCareAt = entry.at;
+      }
+    }
   }
   const favorite = (Object.keys(activities) as Activity[]).reduce(
     (best, activity) => activityDays[activity].size > activityDays[best].size ? activity : best,
@@ -87,6 +101,10 @@ export function profile(journal: Journal, now: number) {
     personality: lesson?.value ?? '다정하게',
     hobby: hasGameHobby ? gameNames[favoriteGame] : hasHobby ? activities[favorite].hobby : '아직 탐색 중',
     job: hasJob ? activities[favorite].job : '개인 비서',
+    affinity: caredDays.size >= 7 ? '서로 익숙해졌어요'
+      : caredDays.size >= 3 ? '조금 더 가까워졌어요'
+      : caredDays.size ? '친해지는 중' : '첫 만남',
+    mood,
     lessonReason: lesson?.text,
     activityReason: hasGameHobby ? `${gameNames[favoriteGame]} 놀이 ${gameCount}일`
       : hasHobby ? `${activities[favorite].label} 활동 ${count}일` : undefined,
@@ -127,6 +145,7 @@ export function validateJournal(value: unknown): Journal {
     }
     const valid = (entry.kind === 'chat' && entry.value === undefined) ||
       (entry.kind === 'play' && typeof entry.value === 'string' && Object.hasOwn(gameNames, entry.value)) ||
+      (entry.kind === 'care' && careActionIsValid(entry.value)) ||
       (entry.kind === 'lesson' && lessons.some(lesson => lesson === entry.value)) ||
       (entry.kind === 'activity' && typeof entry.value === 'string' && Object.hasOwn(activities, entry.value));
     if (!valid) throw new Error('지원하지 않는 기록이 있습니다.');

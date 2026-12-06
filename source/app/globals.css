@@ -38,6 +38,7 @@ h1 { margin: 0; font-size: clamp(23px, 4vw, 34px); letter-spacing: -.045em; font
 .login-brand p { margin: 0; color: #465c4d; line-height: 1.6; }
 .login-actions { display: grid; justify-items: center; gap: 10px; width: 100%; min-height: 44px; }
 .login-actions p { margin: 0; font-size: 14px; }
+.login-sync { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 0; }
 .sync-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: #536257; font-size: 13px; }
 .sync-note p { margin: 0; }
 @media (max-width: 480px) {
