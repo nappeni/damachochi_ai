@@ -48,10 +48,11 @@ export function hasCompanion(journal: Journal) {
 }
 
 export type SyncRecord = { revision: number; journal: Journal };
+export type ConflictArchive = { at: number; side: 'local' | 'remote'; journal: Journal };
 
 export async function journalSyncTransaction(
   scope: string,
-  change?: { expected: string; record: SyncRecord; replace: boolean },
+  change?: { expected: string; record: SyncRecord; replace: boolean; archive?: ConflictArchive },
 ) {
   const db = await openDatabase();
   return new Promise<{ journal: Journal; baseline?: SyncRecord; changed: boolean }>((resolve, reject) => {
@@ -68,9 +69,48 @@ export async function journalSyncTransaction(
       result = { journal, baseline, changed: false };
       if (!change || (baseline && baseline.revision >= change.record.revision)) return;
       if (change.replace && journalSnapshot(journal) !== change.expected) return;
+      if (change.archive) writeConflictArchive(store, scope, change.archive);
       store.put(change.record, scope + ':sync');
       if (change.replace) store.put(change.record.journal, scope);
       result = { journal: change.replace ? change.record.journal : journal, baseline: change.record, changed: true };
+    };
+  });
+}
+
+function writeConflictArchive(store: IDBObjectStore, scope: string, archive: ConflictArchive) {
+  const key = scope + ':conflict:' + archive.at + ':' + crypto.randomUUID();
+  store.put(archive, key);
+  store.put(key, scope + ':latest-conflict');
+}
+
+export async function archiveConflict(scope: string, expected: string, archive: ConflictArchive) {
+  const db = await openDatabase();
+  return new Promise<boolean>((resolve, reject) => {
+    const transaction = db.transaction('journal', 'readwrite');
+    const store = transaction.objectStore('journal');
+    const current = store.get(scope);
+    let archived = false;
+    transaction.onabort = () => reject(transaction.error ?? new Error('기록을 보관하지 못했어요.'));
+    transaction.oncomplete = () => resolve(archived);
+    current.onsuccess = () => {
+      if (journalSnapshot((current.result as Journal | undefined) ?? emptyJournal) !== expected) return;
+      writeConflictArchive(store, scope, archive);
+      archived = true;
+    };
+  });
+}
+
+export async function latestConflictArchive(scope: string) {
+  const db = await openDatabase();
+  return new Promise<ConflictArchive | undefined>((resolve, reject) => {
+    const store = db.transaction('journal', 'readonly').objectStore('journal');
+    const latest = store.get(scope + ':latest-conflict');
+    latest.onerror = () => reject(latest.error);
+    latest.onsuccess = () => {
+      if (typeof latest.result !== 'string') return resolve(undefined);
+      const archive = store.get(latest.result);
+      archive.onerror = () => reject(archive.error);
+      archive.onsuccess = () => resolve(archive.result as ConflictArchive | undefined);
     };
   });
 }

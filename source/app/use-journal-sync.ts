@@ -1,10 +1,12 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { adoptGuestJournal, hasCompanion, journalSyncTransaction, type SyncRecord } from '../lib/storage';
+import { adoptGuestJournal, archiveConflict, hasCompanion, journalSyncTransaction, type SyncRecord } from '../lib/storage';
 import { journalSnapshot, type Journal } from '../lib/companion';
 
 type Status = 'checking' | 'local' | 'saved' | 'conflict' | 'unavailable' | 'expired' | 'limit';
+export type SyncConflict = { local: Journal; remote: SyncRecord };
+export type ConflictSide = 'local' | 'remote';
 
 export function useJournalSync(
   endpoint: string | undefined,
@@ -15,7 +17,11 @@ export function useJournalSync(
   onJournal: (value: Journal) => void,
 ) {
   const [status, setStatus] = useState<Status>('checking');
+  const [conflict, setConflict] = useState<SyncConflict>();
+  const [resolution, setResolution] = useState('');
+  const [resolving, setResolving] = useState(false);
   const run = useRef<() => void>(() => {});
+  const choose = useRef<(snapshot: SyncConflict, side: ConflictSide) => Promise<void>>(async () => {});
 
   useEffect(() => {
     if (!endpoint || !credential) return;
@@ -33,7 +39,17 @@ export function useJournalSync(
     }
 
     function report(value: Status) {
-      if (!controller.signal.aborted) setStatus(value);
+      if (controller.signal.aborted) return;
+      setStatus(value);
+      if (value !== 'conflict') setConflict(undefined);
+    }
+
+    function finish() {
+      busy = false;
+      if (queued && !controller.signal.aborted) {
+        queued = false;
+        void synchronize();
+      }
     }
 
     async function synchronize() {
@@ -75,8 +91,14 @@ export function useJournalSync(
           else if (!applied.changed && applied.baseline?.revision !== record.revision) queued = true;
           return report('saved');
         }
-        if (record && local.baseline?.revision !== record.revision) return report('conflict');
-        if (!record && local.baseline) return report('conflict');
+        if (record && local.baseline?.revision !== record.revision) {
+          setConflict({ local: local.journal, remote: record });
+          return report('conflict');
+        }
+        if (!record && local.baseline) {
+          setConflict(undefined);
+          return report('conflict');
+        }
         if (!record && !dirty) return report('saved');
 
         const saved = await request({
@@ -95,13 +117,59 @@ export function useJournalSync(
       } catch {
         report('unavailable');
       } finally {
-        busy = false;
-        if (queued && !controller.signal.aborted) {
-          queued = false;
-          void synchronize();
-        }
+        finish();
       }
     }
+
+    choose.current = async (snapshot, side) => {
+      if (controller.signal.aborted) return;
+      if (busy) {
+        setResolution('기록을 확인 중이에요. 잠시 후 다시 선택해 주세요.');
+        return;
+      }
+      busy = true;
+      setResolving(true);
+      setResolution('');
+      try {
+        const changed = () => {
+          queued = true;
+          setResolution('비교한 뒤 기록이 바뀌었어요. 최신 기록을 확인하고 다시 선택해 주세요.');
+        };
+        const response = await request({ action: 'read' });
+        if (response.status === 401) return report('expired');
+        if (!response.ok) throw new Error('서버 기록을 다시 확인하지 못했어요.');
+        const { record } = await response.json() as { record: SyncRecord | null };
+        if (!record || record.revision !== snapshot.remote.revision ||
+            journalSnapshot(record.journal) !== journalSnapshot(snapshot.remote.journal)) return changed();
+        if (controller.signal.aborted) return;
+        const expected = journalSnapshot(snapshot.local);
+        if (side === 'remote') {
+          const applied = await journalSyncTransaction(scope, {
+            expected, record, replace: true, archive: { at: Date.now(), side: 'local', journal: snapshot.local },
+          });
+          if (!applied.changed) return changed();
+          if (!controller.signal.aborted) onJournal(applied.journal);
+        } else {
+          const archived = await archiveConflict(scope, expected, { at: Date.now(), side: 'remote', journal: record.journal });
+          if (!archived) return changed();
+          if (controller.signal.aborted) return;
+          const response = await request({ action: 'save', revision: record.revision, journal: snapshot.local, consent: true });
+          if (response.status === 409) return changed();
+          if (response.status === 401) return report('expired');
+          if (!response.ok) throw new Error('기록을 반영하지 못했어요. 현재 상태를 다시 확인해 주세요.');
+          const acknowledged = await response.json() as SyncRecord;
+          await journalSyncTransaction(scope, { expected, record: acknowledged, replace: false });
+          queued = true;
+        }
+        if (!controller.signal.aborted) setResolution('선택한 기록으로 이어갑니다. 다른 기록은 이 브라우저에 보관했어요.');
+        report('saved');
+      } catch (reason) {
+        if (!controller.signal.aborted) setResolution(reason instanceof Error ? reason.message : '기록을 적용하지 못했어요.');
+      } finally {
+        if (!controller.signal.aborted) setResolving(false);
+        finish();
+      }
+    };
 
     const refresh = () => { void synchronize(); };
     run.current = refresh;
@@ -114,6 +182,7 @@ export function useJournalSync(
       window.removeEventListener('focus', refresh);
       window.removeEventListener('online', refresh);
       run.current = () => {};
+      choose.current = async () => {};
     };
   }, [credential, enabled, endpoint, onJournal, scope]);
 
@@ -121,5 +190,8 @@ export function useJournalSync(
     if (journal) run.current();
   }, [journal]);
 
-  return { status, retry: () => run.current() };
+  return {
+    status, conflict, resolution, resolving, retry: () => run.current(),
+    resolve: (snapshot: SyncConflict, side: ConflictSide) => choose.current(snapshot, side),
+  };
 }

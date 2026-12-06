@@ -17,6 +17,7 @@ import GoogleSignIn from './google-sign-in';
 import { cleanAssistantOutput } from '../lib/assistant-output';
 import { chatTool, toolIntro, type ChatTool } from '../lib/chat-tools';
 import { useJournalSync } from './use-journal-sync';
+import { SyncArchivePreview, SyncConflictPanel } from './sync-conflict';
 import { beginGame, gameNames, playRequest, playTurn, type Game, type GameName } from '../lib/play';
 import { isPlaceRecommendation, kakaoSearchLink, recommendationPlaces } from '../lib/place-recommendation';
 import { careActions, careRequest } from '../lib/care';
@@ -275,7 +276,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
   const metAt = journal && firstMeeting(journal);
   const age = growth(metAt, now);
   const current = profile(journal ?? emptyJournal, now);
-  const disabled = !journal || busy || Boolean(session && sync.status === 'checking');
+  const disabled = !journal || busy || sync.resolving || Boolean(session && sync.status === 'checking');
   const activityDisabled = disabled || metAt === undefined;
 
   async function perform(operation: () => Promise<void>) {
@@ -811,7 +812,9 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
             {sync.status === 'checking' && '계정 기록을 확인하고 있어요.'}
             {sync.status === 'saved' && '계정 기록 동기화됨'}
             {sync.status === 'local' && '이 기기에만 저장 중'}
-            {sync.status === 'conflict' && '다른 기기의 기록과 달라 이 기기의 변경을 별도로 보관했어요.'}
+            {sync.status === 'conflict' && (sync.conflict
+              ? '이 기기와 서버의 기록이 달라요. 비교한 뒤 이어갈 기록을 골라 주세요.'
+              : '서버에서 이전 기록을 찾지 못했어요. 이 기기의 기록은 보존했어요.')}
             {sync.status === 'expired' && '기록을 동기화하려면 Google에 다시 로그인해 주세요.'}
             {sync.status === 'limit' && '서버에 저장할 수 있는 기록 크기나 형식을 확인해 주세요.'}
             {sync.status === 'unavailable' && <>
@@ -820,6 +823,11 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
             </>}
           </div>
         )}
+        {session && sync.status === 'conflict' && sync.conflict && (
+          <SyncConflictPanel conflict={sync.conflict} resolving={sync.resolving || busy} resolve={sync.resolve} />
+        )}
+        {session && sync.resolution && <p className="hint" role="status">{sync.resolution}</p>}
+        {session && <SyncArchivePreview scope={storageScope} refresh={sync.resolution} />}
         <form className="composer" onSubmit={send}>
           <label htmlFor="message" className="sr-only">거북이에게 할 말</label>
           <div className="row">

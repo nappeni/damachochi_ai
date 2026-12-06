@@ -41,6 +41,15 @@ h1 { margin: 0; font-size: clamp(23px, 4vw, 34px); letter-spacing: -.045em; font
 .login-sync { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 0; }
 .sync-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: #536257; font-size: 13px; }
 .sync-note p { margin: 0; }
+.sync-comparison { display: grid; gap: 8px; justify-items: start; min-width: 0; }
+.sync-comparison-grid { display: grid; gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+.sync-preview { border: 1px solid #dce5da; border-radius: 12px; padding: 10px; min-width: 0; overflow-wrap: anywhere; }
+.sync-preview h3 { margin: 0 0 6px; }
+.sync-preview p { margin: 4px 0; font-size: 13px; }
+.sync-preview time { color: #536257; font-size: 12px; }
+.sync-preview ul { list-style: none; margin: 8px 0 0; padding: 0; }
+.sync-preview li + li { border-top: 1px solid #e6ece4; padding-top: 5px; }
+@media (max-width: 480px) { .sync-comparison-grid { grid-template-columns: 1fr; } }
 @media (max-width: 480px) {
   .login-panel { min-height: min(560px, 84svh); padding-inline: 12px; }
   .login-page { padding-inline: 12px; }
