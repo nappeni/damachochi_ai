@@ -1,3 +1,5 @@
+import { isPlaceRecommendation } from './place-recommendation';
+
 export type ChatTool =
   | { kind: 'calendar'; action: 'view' | 'add' | 'edit' | 'delete'; period: 'week' | 'month' }
   | { kind: 'place'; query: string; nearby: boolean }
@@ -26,7 +28,7 @@ export function chatTool(message: string): ChatTool | undefined {
   if (/^(?:구글\s*)?캘린더[?!.\s]*$|(?:이번\s*주|이번\s*달|주간|월간|캘린더|일정).*?(?:일정|보여|알려|확인|조회)/.test(text)) {
     return { kind: 'calendar', action: 'view', period: /이번\s*달|월간/.test(text) ? 'month' : 'week' };
   }
-  if (/(?:찾아|검색|어디|추천|있어)/.test(text) && /(?:근처|주변|맛집|식당|카페|약국|병원|주차장|카카오맵)/.test(text)) {
+  if (!isPlaceRecommendation(text) && /(?:찾아|검색|어디|추천|있어)/.test(text) && /(?:근처|주변|맛집|식당|카페|약국|병원|주차장|카카오맵)/.test(text)) {
     const nearby = /근처|주변/.test(text) && !/[^\s]+(?:역|동|구)\s*(?:근처|주변)/.test(text.replace(/(?:내|우리)\s*동네/g, ''));
     const query = text.replace(/^(?:현재\s*)?(?:내\s*)?(?:주변|근처)(?:에|의)?\s*/, '')
       .replace(/\s*(?:좀\s*)?(?:찾아(?:\s*줘)?|검색(?:해\s*줘)?|추천(?:해\s*줘)?|어디(?:야|예요)?|있어(?:요)?)[?.!\s]*$/, '').trim();

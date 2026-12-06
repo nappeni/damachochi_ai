@@ -18,6 +18,7 @@ import { cleanAssistantOutput } from '../lib/assistant-output';
 import { chatTool, toolIntro, type ChatTool } from '../lib/chat-tools';
 import { useJournalSync } from './use-journal-sync';
 import { beginGame, gameNames, playRequest, playTurn, type Game, type GameName } from '../lib/play';
+import { isPlaceRecommendation, kakaoSearchLink, recommendationPlaces } from '../lib/place-recommendation';
 
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 const aiService = process.env.NEXT_PUBLIC_DALBUKI_AI_URL?.replace(/\/$/, '');
@@ -27,17 +28,28 @@ type AiTurn = { role: 'user' | 'assistant'; content: string };
 type GoogleSession = { credential: string; scope: string };
 class AIAuthenticationError extends Error {}
 
-function CitedAnswer({ answer, citations = [] }: { answer: string; citations?: Citation[] }) {
+function CitedAnswer({ answer, citations = [], placeRecommendation = false }: {
+  answer: string; citations?: Citation[]; placeRecommendation?: boolean;
+}) {
   const clean = cleanAssistantOutput(answer, citations);
+  const places = placeRecommendation ? recommendationPlaces(clean.text, clean.citations) : [];
   let cursor = 0;
-  return <p>{clean.citations.sort((a, b) => (a.at ?? clean.text.length) - (b.at ?? clean.text.length)).map((source, index) => {
+  return <><p>{clean.citations.sort((a, b) => (a.at ?? clean.text.length) - (b.at ?? clean.text.length)).map((source, index) => {
     const end = Math.min(source.at ?? clean.text.length, clean.text.length);
     const text = clean.text.slice(cursor, end);
     cursor = end;
     return <span key={index}>{text}{' '}
       <a className="underline text-sm" href={source.url} target="_blank" rel="noreferrer">[{source.title}]</a>
     </span>;
-  })}{clean.text.slice(cursor)}</p>;
+  })}{clean.text.slice(cursor)}</p>
+    {places.length > 0 && <ul className="mt-2 list-none p-0">
+      {places.map((place, index) => <li key={index}>
+        <a className="underline text-sm" href={kakaoSearchLink(place)} target="_blank" rel="noreferrer">
+          {place} 카카오맵에서 검색
+        </a>
+      </li>)}
+    </ul>}
+  </>;
 }
 
 function conversationParts(entry: Entry) {
@@ -571,7 +583,8 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
               const { question, answer } = conversationParts(entry);
               return <li key={entry.id} className="chat-turn">
                 <p className="chat-bubble user">{question}</p>
-                {answer && <div className="chat-bubble companion"><CitedAnswer answer={answer} citations={entry.citations} /></div>}
+                {answer && <div className="chat-bubble companion"><CitedAnswer answer={answer} citations={entry.citations}
+                  placeRecommendation={isPlaceRecommendation(question)} /></div>}
               </li>;
             })}
           </ol>

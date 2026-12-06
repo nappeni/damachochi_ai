@@ -3,6 +3,7 @@
 import Script from 'next/script';
 import { useState, type FormEvent } from 'react';
 import { weatherLocation as requestLocation } from '../lib/quick-answers';
+import { kakaoSearchLink } from '../lib/place-recommendation';
 
 const key = process.env.NEXT_PUBLIC_KAKAO_MAP_JS_KEY;
 type Place = {
@@ -90,7 +91,7 @@ export default function PlaceSearch({ initialQuery, nearby }: { initialQuery: st
     void search(false);
   }
 
-  const mapLink = 'https://map.kakao.com/link/search/' + encodeURIComponent(query.trim());
+  const mapLink = kakaoSearchLink(query);
   return (
     <section className="chat-tool-controls" aria-label="카카오맵 장소 검색">
       {key && <Script id="kakao-maps" strategy="afterInteractive"

@@ -4,6 +4,7 @@ import { OAuth2Client } from 'google-auth-library';
 import { hostedLimits, openHostedQuota } from './hosted-quota.ts';
 import { cleanAssistantOutput } from '../lib/assistant-output.ts';
 import { journalSnapshot, validateJournal } from '../lib/companion.ts';
+import { isPlaceRecommendation, recommendationPlaces } from '../lib/place-recommendation.ts';
 
 const secret = process.env.DALBUKI_ACCESS_KEY ?? '';
 const apiKey = process.env.OPENAI_API_KEY;
@@ -235,7 +236,8 @@ const server = createServer(async (request, response) => {
     return send(429, { error: '요청 한도에 도달했어요. 잠시 후 또는 내일 다시 시도해 주세요.' });
   }
 
-  const search = !input.documentDraft && needsSearch(input.message, input.history);
+  const recommend = !input.documentDraft && isPlaceRecommendation(input.message);
+  const search = !input.documentDraft && (recommend || needsSearch(input.message, input.history));
   inFlight.add(access.account);
   try {
     if (reserveHosted) {
@@ -261,7 +263,8 @@ const server = createServer(async (request, response) => {
           ? '사용자의 요청에 맞는 새 문서의 본문 초안만 평문으로 작성하세요. 확인되지 않은 사실은 지어내지 말고 필요한 부분을 표시하세요. 인사말, 코드 펜스, 마크다운, 실행 완료 안내는 쓰지 마세요.'
           : instructions + '\n사용자가 선호하는 답변 방식: ' + input.preference +
           (search ? '\n답변 전에 웹에서 근거를 확인하세요.'
-            : '\n외부 사실을 단정하지 마세요. 상태나 감정을 말하면 짧게 받아주고, 업무 정리를 요청하면 함께 정리하세요.'),
+            : '\n외부 사실을 단정하지 마세요. 상태나 감정을 말하면 짧게 받아주고, 업무 정리를 요청하면 함께 정리하세요.') +
+          (recommend ? '\n여행·맛집 추천은 요청의 지역과 조건(날씨, 동행, 이동 방식)을 반영해 검색하세요. 지역이 현재 요청이나 최근 사용자 요청에서 확인되지 않으면 후보를 추측하지 마세요. 장소는 공식 시설·공공 관광 페이지나 해당 매장 페이지를 우선해 1~3곳만 고르세요. 각각 새 줄의 “장소: 지역 정식 장소명”과 다음 줄의 한두 문장 추천 이유만 쓰고, 이유마다 웹 검색 인용을 붙이세요. 영업시간, 휴무, 가격, 도보 시간은 출처가 근거를 제공할 때만 말하세요. 사용자가 명시해 확인하지 못한 조건은 확인이 필요하다고 밝혀 주세요.' : ''),
         input: [...(input.documentDraft ? [] : input.history).map(turn => turn.role === 'assistant' ? { ...turn, phase: 'final_answer' } : turn),
           { role: 'user', content: input.documentEdit
             ? JSON.stringify({ request: input.message, excerpt: input.excerpt }) : input.message }],
@@ -291,6 +294,12 @@ const server = createServer(async (request, response) => {
       return send(200, { text, citations: [] });
     }
     const result = extract(payload.output ?? []);
+    if (recommend && !recommendationPlaces(result.text, result.citations).length) {
+      return send(200, {
+        text: '출처를 확인할 수 있는 장소를 정리하지 못했어요. 지역과 원하는 활동을 알려주시면 다시 찾아볼게요.',
+        citations: [],
+      });
+    }
     if (!result.text || (search && !result.citations.length)) {
       return send(200, {
         text: search ? '확인할 만한 출처를 찾지 못했어요. 질문 범위를 조금 좁혀 다시 물어봐 주세요.'
