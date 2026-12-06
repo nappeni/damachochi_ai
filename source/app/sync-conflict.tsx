@@ -1,12 +1,12 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import type { Journal } from '../lib/companion';
-import { latestConflictArchive, type ConflictArchive } from '../lib/storage';
+import { journalSnapshot, type Journal } from '../lib/companion';
+import { latestConflictArchive, type StoredConflictArchive } from '../lib/storage';
 import type { ConflictSide, SyncConflict } from './use-journal-sync';
 
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul' });
-const sideName = { local: '이 기기 기록', remote: '서버 기록' } as const;
+const sideName = { local: '이 기기 기록', remote: '서버 기록', previous: '복원 전 기록' } as const;
 
 function JournalPreview({ title, journal }: { title: string; journal: Journal }) {
   const recent = journal.entries.slice(-3).reverse();
@@ -51,21 +51,49 @@ export function SyncConflictPanel({ conflict, resolving, resolve }: {
   </section>;
 }
 
-export function SyncArchivePreview({ scope, refresh }: { scope: string; refresh: string }) {
+export function SyncArchivePreview({ scope, refresh, journal, canRestore, syncing, restore }: {
+  scope: string;
+  refresh: string;
+  journal?: Journal;
+  canRestore: boolean;
+  syncing: boolean;
+  restore: (key: string, expected: string) => Promise<void>;
+}) {
   const [open, setOpen] = useState(false);
-  const [archive, setArchive] = useState<ConflictArchive>();
+  const [archive, setArchive] = useState<StoredConflictArchive>();
+  const [choice, setChoice] = useState<{ archive: StoredConflictArchive; expected: string }>();
+  const [restores, setRestores] = useState(0);
   useEffect(() => {
     let active = true;
     void latestConflictArchive(scope).then(value => {
       if (active) setArchive(value);
     }).catch(() => {});
     return () => { active = false; };
-  }, [scope, refresh]);
+  }, [scope, refresh, restores]);
   if (!archive) return null;
   return <div className="sync-comparison">
-    <button type="button" className="secondary" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+    <button type="button" className="secondary" aria-expanded={open}
+      onClick={() => { setOpen(value => !value); setChoice(undefined); }}>
       최근 보관 기록 {open ? '닫기' : '보기'}
     </button>
-    {open && <JournalPreview title={sideName[archive.side] + ' · ' + dateFormat.format(archive.at)} journal={archive.journal} />}
+    {open && <>
+      <JournalPreview title={sideName[archive.side] + ' · ' + dateFormat.format(archive.at)} journal={archive.journal} />
+      <button type="button" className="secondary" disabled={!canRestore || !journal}
+        onClick={() => { if (journal) setChoice({ archive, expected: journalSnapshot(journal) }); }}>이 보관 기록 복원</button>
+      {choice && <div className="restore">
+        <p><strong>{choice.archive.journal.companionName ?? '달북이'}</strong> 보관 기록으로 돌아갈까요?
+          현재 기록은 이 브라우저에 보관해요.</p>
+        {syncing && <p>복원한 기록은 같은 계정의 다른 기기에도 동기화돼요.</p>}
+        <div className="row wrap">
+          <button type="button" disabled={!canRestore} onClick={() => {
+            void restore(choice.archive.key, choice.expected).then(() => {
+              setChoice(undefined);
+              setRestores(value => value + 1);
+            });
+          }}>확인하고 복원</button>
+          <button type="button" className="secondary" onClick={() => setChoice(undefined)}>취소</button>
+        </div>
+      </div>}
+    </>}
   </div>;
 }

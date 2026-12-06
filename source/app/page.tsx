@@ -7,7 +7,7 @@ import {
   activities, defaultCompanionName, emptyJournal, firstMeeting, growth, lessons, maximumCompanionNameLength, profile, reply, validCitation,
   type Activity, type Citation, type Entry, type Journal, type Lesson,
 } from '../lib/companion';
-import { journalTransaction } from '../lib/storage';
+import { journalTransaction, restoreConflictArchive } from '../lib/storage';
 import { calculationAnswer, exchangeAnswer, parseConversion, placeWeather, todayAnswer, weatherAnswer, weatherLocation, weatherRequest } from '../lib/quick-answers';
 import Calendar from './calendar';
 import GoogleDocument from './google-document';
@@ -827,7 +827,20 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
           <SyncConflictPanel conflict={sync.conflict} resolving={sync.resolving || busy} resolve={sync.resolve} />
         )}
         {session && sync.resolution && <p className="hint" role="status">{sync.resolution}</p>}
-        {session && <SyncArchivePreview scope={storageScope} refresh={sync.resolution} />}
+        {session && <SyncArchivePreview scope={storageScope} refresh={sync.resolution} journal={journal}
+          syncing={session.syncEnabled} canRestore={!disabled && (sync.status === 'local' || sync.status === 'saved')}
+          restore={async (key, expected) => {
+            if (disabled || (sync.status !== 'local' && sync.status !== 'saved')) return;
+            await perform(async () => {
+              const restored = await restoreConflictArchive(storageScope, key, expected);
+              if (!restored) throw new Error('확인하는 사이 기록이 바뀌었어요. 보관 기록을 다시 확인해 주세요.');
+              setJournal(restored);
+              setPendingRestore(undefined);
+              setPlay(undefined);
+              setTool(undefined);
+              setStatus('보관 기록을 복원했어요. 복원 전의 기록도 이 브라우저에 보관했어요.');
+            });
+          }} />}
         <form className="composer" onSubmit={send}>
           <label htmlFor="message" className="sr-only">거북이에게 할 말</label>
           <div className="row">
