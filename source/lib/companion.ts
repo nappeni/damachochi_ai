@@ -1,3 +1,5 @@
+import { gameNames, type GameName } from './play.ts';
+
 const lessons = ['간결하게', '차분하게', '결론부터'] as const;
 export type Lesson = typeof lessons[number];
 export { lessons };
@@ -20,9 +22,9 @@ export function validCitation(value: unknown): value is Citation {
 export type Entry = {
   id: string;
   at: number;
-  kind: 'lesson' | 'activity' | 'chat';
+  kind: 'lesson' | 'activity' | 'chat' | 'play';
   text: string;
-  value?: Lesson | Activity;
+  value?: Lesson | Activity | GameName;
   undone?: boolean;
   citations?: Citation[];
 };
@@ -65,24 +67,29 @@ export function profile(journal: Journal, now: number) {
   const activityDays: Record<Activity, Set<number>> = {
     research: new Set(), writing: new Set(), organizing: new Set(),
   };
+  const playDays: Record<GameName, Set<number>> = { chain: new Set(), questions: new Set() };
   for (const entry of active) {
-    if (entry.kind !== 'activity') continue;
-    const activity = entry.value as Activity;
-    activityDays[activity].add(Math.floor((entry.at + 32_400_000) / 86_400_000));
+    const date = Math.floor((entry.at + 32_400_000) / 86_400_000);
+    if (entry.kind === 'activity') activityDays[entry.value as Activity].add(date);
+    if (entry.kind === 'play') playDays[entry.value as GameName].add(date);
   }
   const favorite = (Object.keys(activities) as Activity[]).reduce(
     (best, activity) => activityDays[activity].size > activityDays[best].size ? activity : best,
     'research',
   );
   const count = activityDays[favorite].size;
+  const favoriteGame = playDays.chain.size >= playDays.questions.size ? 'chain' : 'questions';
+  const gameCount = playDays[favoriteGame].size;
+  const hasGameHobby = days >= 14 && gameCount >= 3 && gameCount >= count;
   const hasHobby = days >= 14 && count >= 3;
   const hasJob = days >= 30 && count >= 10;
   return {
     personality: lesson?.value ?? '다정하게',
-    hobby: hasHobby ? activities[favorite].hobby : '아직 탐색 중',
+    hobby: hasGameHobby ? gameNames[favoriteGame] : hasHobby ? activities[favorite].hobby : '아직 탐색 중',
     job: hasJob ? activities[favorite].job : '개인 비서',
     lessonReason: lesson?.text,
-    activityReason: hasHobby ? `${activities[favorite].label} 활동 ${count}일` : undefined,
+    activityReason: hasGameHobby ? `${gameNames[favoriteGame]} 놀이 ${gameCount}일`
+      : hasHobby ? `${activities[favorite].label} 활동 ${count}일` : undefined,
   };
 }
 
@@ -119,6 +126,7 @@ export function validateJournal(value: unknown): Journal {
       throw new Error('백업 기록이 손상되었습니다.');
     }
     const valid = (entry.kind === 'chat' && entry.value === undefined) ||
+      (entry.kind === 'play' && typeof entry.value === 'string' && Object.hasOwn(gameNames, entry.value)) ||
       (entry.kind === 'lesson' && lessons.some(lesson => lesson === entry.value)) ||
       (entry.kind === 'activity' && typeof entry.value === 'string' && Object.hasOwn(activities, entry.value));
     if (!valid) throw new Error('지원하지 않는 기록이 있습니다.');

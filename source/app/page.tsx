@@ -17,6 +17,7 @@ import GoogleSignIn from './google-sign-in';
 import { cleanAssistantOutput } from '../lib/assistant-output';
 import { chatTool, toolIntro, type ChatTool } from '../lib/chat-tools';
 import { useJournalSync } from './use-journal-sync';
+import { beginGame, gameNames, playRequest, playTurn, type Game, type GameName } from '../lib/play';
 
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 const aiService = process.env.NEXT_PUBLIC_DALBUKI_AI_URL?.replace(/\/$/, '');
@@ -187,6 +188,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
   const [error, setError] = useState('');
   const conversation = useRef<HTMLDivElement>(null);
   const [tool, setTool] = useState<ChatTool>();
+  const [play, setPlay] = useState<Game | 'choose'>();
   const [guestAvailable, setGuestAvailable] = useState(false);
   const storageScope = session?.scope ?? 'current';
   const sync = useJournalSync(aiService, session?.credential, storageScope, journal, setJournal);
@@ -315,6 +317,28 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
     return [...entries, { ...entry, id: crypto.randomUUID(), at: Date.now() }];
   }
 
+  async function savePlay(text: string, replyText: string, next?: Game | 'choose', finished?: GameName) {
+    await save(previous => {
+      const conversation = add(previous, { kind: 'chat', text: `나: ${text}\n${companionName}: ${replyText}` });
+      return finished ? add(conversation, { kind: 'play', value: finished, text: `함께한 ${gameNames[finished]} 놀이` }) : conversation;
+    }, '');
+    setPlay(next);
+    setReaction({ kind: finished ? 'wave' : 'talk' });
+    setMessage('');
+  }
+
+  function chooseGame(name: GameName) {
+    if (activityDisabled) return;
+    const started = beginGame(name);
+    void perform(() => savePlay(gameNames[name] + ' 하자', started.reply, started.next));
+  }
+
+  function stopGame() {
+    if (activityDisabled || !play || play === 'choose') return;
+    const result = playTurn(play, '그만하자');
+    void perform(() => savePlay('그만하자', result.reply, undefined, result.completed ? play.name : undefined));
+  }
+
   function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = message.trim();
@@ -322,6 +346,22 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
     setTool(undefined);
     setWeatherPrompt(false);
     setWeather('');
+    const requestedGame = playRequest(text);
+    if (play && play !== 'choose') {
+      const result = playTurn(play, text);
+      void perform(() => savePlay(text, result.reply, result.next, result.completed ? play.name : undefined));
+      return;
+    }
+    if (requestedGame) {
+      if (requestedGame === 'choose') {
+        void perform(() => savePlay(text, '끝말잇기 할까요, 스무고개 할까요?', 'choose'));
+      } else {
+        const started = beginGame(requestedGame);
+        void perform(() => savePlay(text, started.reply, started.next));
+      }
+      return;
+    }
+    setPlay(undefined);
     if (/날씨/.test(text) && !/내일|모레|어제|다음\s*주/.test(text)) {
       setError('');
       setStatus('');
@@ -349,7 +389,7 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
       let answer: string | undefined;
       let citations: Citation[] | undefined;
       if (/^(?:달북이야[\s,]*)?(?:뭘|뭐(?:를)?)\s*(?:할\s*수\s*있어(?:요)?|해\s*줄\s*수\s*있어(?:요)?)[?!.\s]*$/.test(text)) {
-        answer = '“이번 주 일정 알려줘”, “근처 약국 찾아줘”, “성장 기록 보여줘”처럼 말해 보세요. “백업해줘”, “백업 복원”도 할 수 있어요.';
+        answer = '“이번 주 일정 알려줘”, “근처 약국 찾아줘”, “성장 기록 보여줘”처럼 말해 보세요. “같이 놀자”라고 하면 게임도 할 수 있어요.';
       }
       const conversion = parseConversion(text) ??
         (/^(?:오늘\s*)?(?:달러|엔화?|유로|위안화?|파운드|[A-Za-z]{3})\s*환율[?\s]*$/i.test(text)
@@ -530,6 +570,14 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
               </li>;
             })}
           </ol>
+          {play === 'choose' && <div className="row wrap my-2" aria-label="함께할 게임">
+            <button type="button" className="secondary" disabled={activityDisabled} onClick={() => chooseGame('chain')}>끝말잇기</button>
+            <button type="button" className="secondary" disabled={activityDisabled} onClick={() => chooseGame('questions')}>스무고개</button>
+          </div>}
+          {play && play !== 'choose' && <div className="row wrap my-2">
+            <span className="hint">{gameNames[play.name]} 중</span>
+            <button type="button" className="secondary" disabled={activityDisabled} onClick={stopGame}>게임 그만하기</button>
+          </div>}
           {weatherPrompt && <div className="chat-bubble companion">
             <p>오늘 날씨를 확인하려면 대략적인 위치를 Open-Meteo에 보내도 될까요?</p>
             <div className="row wrap mt-2">
