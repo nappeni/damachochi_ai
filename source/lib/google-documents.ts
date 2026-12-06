@@ -68,13 +68,13 @@ type GooglePickerWindow = Window & {
   google?: { picker?: {
     DocsView: new (id: string) => PickerView;
     PickerBuilder: new () => PickerBuilder;
-    ViewId: { FOLDERS: string };
+    ViewId: { FOLDERS: string; DOCUMENTS: string };
     DocsViewMode: { LIST: string };
     Action: { PICKED: string; CANCEL: string };
   } };
 };
 
-export async function selectDriveFolder(token: string, developerKey: string, appId: string) {
+async function pickDriveItem(token: string, developerKey: string, appId: string, folder: boolean) {
   const browser = window as GooglePickerWindow;
   await new Promise<void>((resolve, reject) => {
     const fail = () => reject(new Error('Drive 폴더 선택기를 열지 못했어요.'));
@@ -84,20 +84,80 @@ export async function selectDriveFolder(token: string, developerKey: string, app
   const picker = browser.google?.picker;
   if (!picker) throw new Error('Drive 폴더 선택기를 열지 못했어요.');
   const id = await new Promise<string | undefined>(resolve => {
-    const view = new picker.DocsView(picker.ViewId.FOLDERS).setIncludeFolders(true)
-      .setSelectFolderEnabled(true).setMode(picker.DocsViewMode.LIST).setMimeTypes(folderMime);
+    const view = new picker.DocsView(folder ? picker.ViewId.FOLDERS : picker.ViewId.DOCUMENTS)
+      .setMode(picker.DocsViewMode.LIST).setMimeTypes(folder ? folderMime : docsMime);
+    if (folder) view.setIncludeFolders(true).setSelectFolderEnabled(true);
     new picker.PickerBuilder().addView(view).setOAuthToken(token).setDeveloperKey(developerKey)
       .setAppId(appId).setOrigin(window.location.origin).setCallback(event => {
         if (event.action === picker.Action.PICKED) resolve(event.docs?.[0]?.id);
         if (event.action === picker.Action.CANCEL) resolve(undefined);
       }).build().setVisible(true);
   });
+  return id;
+}
+
+export async function selectDriveFolder(token: string, developerKey: string, appId: string) {
+  const id = await pickDriveItem(token, developerKey, appId, true);
   if (!id) return;
   const folder = await authorized<DriveFolder & {
     mimeType: string; trashed?: boolean; capabilities?: { canAddChildren?: boolean };
   }>(driveUrl + '/files/' + encodeURIComponent(id) + '?fields=id,name,mimeType,trashed,capabilities(canAddChildren)', token);
   if (folder.mimeType !== folderMime || folder.trashed || !folder.capabilities?.canAddChildren) throw new DriveError(403);
   return { id: folder.id, name: folder.name };
+}
+
+const docsUrl = 'https://docs.googleapis.com/v1/documents/';
+
+type TextRun = { startIndex?: number; endIndex?: number; textRun?: { content?: string; textStyle?: { link?: object } } };
+type DocumentBody = {
+  documentId: string;
+  title: string;
+  revisionId?: string;
+  body?: { content?: { paragraph?: { elements?: TextRun[] } }[] };
+};
+export type EditableParagraph = { start: number; end: number; text: string };
+export type EditableDocument = { id: string; title: string; revision: string; paragraphs: EditableParagraph[] };
+
+export async function readEditableDocument(token: string, id: string): Promise<EditableDocument> {
+  const document = await authorized<DocumentBody>(docsUrl + encodeURIComponent(id) + '?suggestionsViewMode=SUGGESTIONS_INLINE', token);
+  if (!document.revisionId || document.documentId !== id) throw new Error('수정 권한이 있는 문서를 골라 주세요.');
+  const paragraphs = (document.body?.content ?? []).flatMap(({ paragraph }) => {
+    if (paragraph?.elements?.length !== 1) return [];
+    const [element] = paragraph.elements;
+    const { startIndex, endIndex, textRun } = element;
+    const content = textRun?.content;
+    if (Object.keys(element).some(key => key.startsWith('suggested')) ||
+        (textRun && Object.keys(textRun).some(key => key.startsWith('suggested'))) ||
+        Object.keys(paragraph).some(key => key.startsWith('suggested')) || textRun?.textStyle?.link ||
+        !content?.endsWith('\n') || startIndex === undefined || endIndex === undefined ||
+        !Number.isInteger(startIndex) || startIndex < 1 || endIndex - startIndex !== content.length) return [];
+    const text = content.slice(0, -1);
+    return text.trim() && text.length <= 3000 && !/[\r\n]/.test(text)
+      ? [{ start: startIndex, end: endIndex - 1, text }] : [];
+  });
+  return { id, title: document.title, revision: document.revisionId, paragraphs };
+}
+
+export async function selectEditableDocument(token: string, developerKey: string, appId: string) {
+  const id = await pickDriveItem(token, developerKey, appId, false);
+  return id ? readEditableDocument(token, id) : undefined;
+}
+
+export async function applyParagraphEdit(token: string, document: EditableDocument, paragraph: EditableParagraph, text: string) {
+  if (!text.trim() || text.length > 3000 || /[\u0000-\u0008\u000a-\u001f\uE000-\uF8FF]/.test(text)) {
+    throw new Error('줄바꿈이나 제어 문자가 없는 한 문단을 입력해 주세요.');
+  }
+  await authorized(docsUrl + encodeURIComponent(document.id) + ':batchUpdate', token, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      writeControl: { requiredRevisionId: document.revision },
+      requests: [
+        { insertText: { location: { index: paragraph.start }, text } },
+        { deleteContentRange: { range: { startIndex: paragraph.start + text.length, endIndex: paragraph.end + text.length } } },
+      ],
+    }),
+  });
 }
 
 export async function createGoogleDocument(token: string, title: string, text: string, folder: DriveFolder | undefined, operation: string) {

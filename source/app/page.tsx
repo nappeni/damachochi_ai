@@ -44,14 +44,15 @@ function conversationParts(entry: Entry) {
   return { question: sent.replace(/^나: /, ''), answer: response.join('\n').replace(/^[^:\n]+: /, '') };
 }
 
-async function askAI(key: string, providerKey: string, message: string, history: AiTurn[], preference: string, mode?: 'document-create') {
+async function askAI(key: string, providerKey: string, message: string, history: AiTurn[], preference: string,
+  document?: { mode: 'document-create' } | { mode: 'document-edit'; excerpt: string; consent: true }) {
   const response = await fetch(aiService + '/chat', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json', Authorization: 'Bearer ' + key,
       ...(providerKey ? { 'X-OpenAI-Key': providerKey } : {}),
     },
-    body: JSON.stringify({ message, history, preference, mode }),
+    body: JSON.stringify({ message, history, preference, ...document }),
     signal: AbortSignal.timeout(85_000),
   });
   const result = await response.json();
@@ -627,13 +628,14 @@ function DalbukiChat({ initialMode, session, managedGoogle, onSignOut }: {
                 googleLoadError={managedGoogle?.googleLoadError ?? googleLoadError}
                 request={tool?.kind === 'calendar' ? tool : undefined} credential={session?.credential} />
             </div>
-            {tool?.kind === 'document' && <GoogleDocument key={tool.instruction} instruction={tool.instruction}
+            {tool?.kind === 'document' && <GoogleDocument key={tool.action + tool.instruction} instruction={tool.instruction} action={tool.action}
               credential={session?.credential} scope={storageScope}
               clientId={aiMode?.mode === 'google' ? aiMode.clientId : calendarClient}
               googleReady={managedGoogle?.googleReady ?? googleReady}
-              draftDocument={async prompt => {
+              draftDocument={async (prompt, excerpt) => {
                 if (!session || !aiService) throw new Error('Google 로그인과 AI 연결을 확인해 주세요.');
-                return (await askAI(session.credential, '', prompt, [], current.personality, 'document-create')).text;
+                return (await askAI(session.credential, '', prompt, [], current.personality, excerpt === undefined
+                  ? { mode: 'document-create' } : { mode: 'document-edit', excerpt, consent: true })).text;
               }} />}
             {tool?.kind === 'place' && <PlaceSearch initialQuery={tool.query} nearby={tool.nearby} />}
             {tool?.kind === 'backup' && <section className="chat-tool-controls" aria-label="암호화 백업 및 복원">

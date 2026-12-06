@@ -3,20 +3,22 @@
 import { useEffect, useRef, useState } from 'react';
 import Script from 'next/script';
 import {
-  connectDrive, createGoogleDocument, DriveError, findCreatedDocument, selectDriveFolder, type DriveFolder,
+  applyParagraphEdit, connectDrive, createGoogleDocument, DriveError, findCreatedDocument,
+  selectDriveFolder, selectEditableDocument, type DriveFolder, type EditableDocument,
 } from '../lib/google-documents';
 
 const pickerKey = process.env.NEXT_PUBLIC_GOOGLE_PICKER_API_KEY;
 const projectNumber = process.env.NEXT_PUBLIC_GOOGLE_CLOUD_PROJECT_NUMBER;
 const root = '내 드라이브 최상위';
 
-export default function GoogleDocument({ instruction, credential, scope, clientId, googleReady, draftDocument }: {
+export default function GoogleDocument({ instruction, action, credential, scope, clientId, googleReady, draftDocument }: {
   instruction: string;
+  action: 'create' | 'edit';
   credential?: string;
   scope: string;
   clientId?: string;
   googleReady: boolean;
-  draftDocument: (prompt: string) => Promise<string>;
+  draftDocument: (prompt: string, excerpt?: string) => Promise<string>;
 }) {
   const recoveryKey = 'dalbuki-document-operation:' + scope;
   const [prompt, setPrompt] = useState(instruction);
@@ -30,7 +32,12 @@ export default function GoogleDocument({ instruction, credential, scope, clientI
   const [preview, setPreview] = useState(false);
   const [saved, setSaved] = useState('');
   const [pending, setPending] = useState('');
+  const [document, setDocument] = useState<EditableDocument>();
+  const [selectedParagraph, setSelectedParagraph] = useState<number>();
+  const [consent, setConsent] = useState(false);
   const running = useRef(false);
+  const paragraph = selectedParagraph === undefined ? undefined : document?.paragraphs[selectedParagraph];
+  const editing = action === 'edit';
 
   useEffect(() => {
     try {
@@ -38,6 +45,34 @@ export default function GoogleDocument({ instruction, credential, scope, clientI
       if (operation && /^[a-f0-9-]{36}$/.test(operation)) setPending(operation);
     } catch { /* The first write will check that recovery storage is available. */ }
   }, [recoveryKey]);
+
+  function clearEdit() {
+    setSelectedParagraph(undefined);
+    setConsent(false);
+    setDraft('');
+    setPreview(false);
+  }
+
+  function saveEdit() {
+    if (!document || !paragraph || !driveToken || !draft.trim() || !preview || saved) return;
+    void perform(async () => {
+      try {
+        await applyParagraphEdit(driveToken, document, paragraph, draft);
+        setSaved(document.id);
+        clearEdit();
+      } catch (reason) {
+        setDocument(undefined);
+        clearEdit();
+        if (reason instanceof DriveError && reason.status === 400) {
+          throw new Error('문서가 바뀌었거나 Google이 수정을 거부했어요. 최신 문서를 다시 선택해 주세요.');
+        }
+        if (!(reason instanceof DriveError) || reason.status >= 500) {
+          throw new Error('수정 결과를 확인하지 못했어요. Google 문서에서 현재 내용을 확인해 주세요.');
+        }
+        throw reason;
+      }
+    });
+  }
 
   async function perform(action: () => Promise<void>) {
     if (running.current) return;
@@ -82,19 +117,76 @@ export default function GoogleDocument({ instruction, credential, scope, clientI
     });
   }
 
-  return <section className="chat-tool-controls" aria-label="Google 문서 작성">
+  return <section className="chat-tool-controls" aria-label={editing ? 'Google 문서 수정' : 'Google 문서 작성'}>
     {pickerKey && projectNumber && <Script id="google-drive-picker" src="https://apis.google.com/js/api.js"
       strategy="afterInteractive" onReady={() => setPickerReady(true)}
       onError={() => setError('Drive 폴더 선택기를 불러오지 못했어요.')} />}
-    <h2>Google 문서 만들기</h2>
-    {!credential || !clientId ? <p>Google로 로그인하고 AI를 연결하면 새 문서를 만들 수 있어요.</p>
-      : saved ? <p role="status">문서를 저장했어요. <a className="underline"
+    <h2>{editing ? 'Google 문서 수정' : 'Google 문서 만들기'}</h2>
+    {!credential || !clientId ? <p>Google로 로그인하고 AI를 연결하면 문서 작업을 할 수 있어요.</p>
+      : saved ? <p role="status">{editing ? '문단을 수정했어요.' : '문서를 저장했어요.'} <a className="underline"
         href={`https://docs.google.com/document/d/${encodeURIComponent(saved)}/edit`} target="_blank" rel="noreferrer">Google 문서 열기</a></p>
       : <>
         {!driveToken && <button type="button" disabled={busy || !googleReady} onClick={() => void perform(async () => {
           setDriveToken(await connectDrive(clientId, credential));
         })}>Google Docs·Drive 연결</button>}
-        {pending ? <>
+        {editing ? <>
+          {pickerKey && projectNumber
+            ? <button type="button" className="secondary" disabled={busy || !driveToken || !pickerReady}
+              onClick={() => void perform(async () => {
+                const picked = await selectEditableDocument(driveToken, pickerKey, projectNumber);
+                if (picked) { setDocument(picked); clearEdit(); }
+              })}>수정할 문서 선택</button>
+            : <p className="hint">Google Picker를 설정하면 기존 문서를 선택할 수 있어요.</p>}
+          {document && <>
+            <p><a className="underline font-semibold" href={`https://docs.google.com/document/d/${encodeURIComponent(document.id)}/edit`}
+              target="_blank" rel="noreferrer">{document.title}</a> · 첫 번째 탭</p>
+            {document.paragraphs.length ? <>
+              <label htmlFor="document-paragraph">수정할 문단</label>
+              <select id="document-paragraph" value={selectedParagraph ?? ''} disabled={busy}
+                onChange={event => {
+                  clearEdit();
+                  if (event.target.value) setSelectedParagraph(Number(event.target.value));
+                }}>
+                <option value="">문단을 골라 주세요</option>
+                {document.paragraphs.map((item, index) => <option key={item.start} value={index}>
+                  {index + 1}. {item.text.slice(0, 65)}{item.text.length > 65 ? '…' : ''}
+                </option>)}
+              </select>
+            </> : <p>수정할 수 있는 일반 텍스트 문단이 없어요.</p>}
+          </>}
+          {paragraph && <>
+            <p className="whitespace-pre-wrap break-words"><strong>원문</strong><br />{paragraph.text}</p>
+            <label htmlFor="document-edit-prompt">어떻게 고칠까요?</label>
+            <textarea id="document-edit-prompt" className="w-full rounded-lg border p-2" maxLength={1000}
+              rows={3} value={prompt} disabled={busy} onChange={event => {
+                setPrompt(event.target.value); setConsent(false); setDraft(''); setPreview(false);
+              }} />
+            <label>
+              <input type="checkbox" checked={consent} disabled={busy} onChange={event => setConsent(event.target.checked)} />
+              {' '}수정 요청과 선택한 문단을 OpenAI에 보내는 데 동의해요.
+            </label>
+            <button type="button" disabled={busy || !consent || !prompt.trim()} onClick={() => void perform(async () => {
+              setConsent(false);
+              setPreview(false);
+              setDraft('');
+              setDraft(await draftDocument(prompt.trim(), paragraph.text));
+            })}>AI 수정안 만들기</button>
+            {draft && <>
+              <label htmlFor="document-revision">수정안</label>
+              <textarea id="document-revision" className="w-full rounded-lg border p-2" rows={5}
+                value={draft} maxLength={3000} disabled={busy} onChange={event => {
+                  setDraft(event.target.value); setPreview(false);
+                }} />
+              <button type="button" disabled={busy || !driveToken || !draft.trim() || /[\r\n]/.test(draft)}
+                onClick={() => setPreview(true)}>수정 내용 확인</button>
+              {preview && <div className="restore">
+                <p><strong>{document?.title}</strong>에서 위 문단을 수정안으로 바꿀까요?</p>
+                <button type="button" disabled={busy || !driveToken} onClick={saveEdit}>확인하고 수정</button>
+                <button type="button" className="secondary" disabled={busy} onClick={() => setPreview(false)}>취소</button>
+              </div>}
+            </>}
+          </>}
+        </> : pending ? <>
           <p>이전에 요청한 문서의 저장 결과를 확인해 주세요.</p>
           <button type="button" disabled={busy || !driveToken} onClick={() => void perform(async () => {
             const id = await findCreatedDocument(driveToken, pending);

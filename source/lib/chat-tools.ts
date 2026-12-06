@@ -1,7 +1,7 @@
 export type ChatTool =
   | { kind: 'calendar'; action: 'view' | 'add' | 'edit' | 'delete'; period: 'week' | 'month' }
   | { kind: 'place'; query: string; nearby: boolean }
-  | { kind: 'document'; instruction: string }
+  | { kind: 'document'; action: 'create' | 'edit'; instruction: string }
   | { kind: 'backup'; action: 'export' | 'restore' }
   | { kind: 'growth'; action: 'name' | 'teach' | 'history' };
 
@@ -16,9 +16,9 @@ export function chatTool(message: string): ChatTool | undefined {
   if (/성장\s*(?:기록|이력|상태)|(?:너|달북이)(?:의|가)?\s*(?:취미|직업)/.test(text)) {
     return { kind: 'growth', action: 'history' };
   }
-  if (/(?:구글\s*(?:독스|문서)|google\s*docs|문서)/i.test(text) &&
-      /(?:만들|작성|초안|생성|써\s*줘)/.test(text) && !/(?:수정|고쳐|다듬|편집)/.test(text)) {
-    return { kind: 'document', instruction: text };
+  if (/(?:구글\s*(?:독스|문서)|google\s*docs|문서)/i.test(text)) {
+    if (/(?:수정|고쳐|다듬|편집)/.test(text)) return { kind: 'document', action: 'edit', instruction: text };
+    if (/(?:만들|작성|초안|생성|써\s*줘)/.test(text)) return { kind: 'document', action: 'create', instruction: text };
   }
   if (/일정.*(?:삭제|지워|취소해)/.test(text)) return { kind: 'calendar', action: 'delete', period: 'week' };
   if (/일정.*(?:수정|변경|바꿔|옮겨)/.test(text)) return { kind: 'calendar', action: 'edit', period: 'week' };
@@ -42,7 +42,9 @@ export function toolIntro(tool: ChatTool) {
       if (tool.action === 'delete') return '캘린더에서 지울 일정을 골라 주세요.';
       return 'Google 캘린더에서 일정을 확인해요.';
     case 'place': return tool.nearby ? '가까운 곳을 찾으려면 아래에서 위치 사용을 허용해 주세요.' : '카카오맵에서 찾아볼게요. 검색어를 확인하고 검색을 눌러 주세요.';
-    case 'document': return '어떤 문서를 만들까요? 초안을 확인한 뒤 저장 위치를 정할 수 있어요.';
+    case 'document': return tool.action === 'edit'
+      ? '수정할 Google 문서와 문단을 골라 주세요. 반영 전에 수정안을 보여드릴게요.'
+      : '어떤 문서를 만들까요? 초안을 확인한 뒤 저장 위치를 정할 수 있어요.';
     case 'backup': return tool.action === 'restore' ? '백업 파일과 암호를 선택해 주세요. 현재 기록을 교체하기 전에 한 번 더 확인해요.' : '백업에 사용할 암호를 정하면 지금 기록을 내려받을 수 있어요.';
     case 'growth': return tool.action === 'name' ? '새 이름을 적어 주세요.' : tool.action === 'teach' ? '원하는 답변 방식이나 함께한 활동을 골라 주세요.' : '지금까지 함께한 기록이에요.';
   }

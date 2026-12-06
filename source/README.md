@@ -83,6 +83,7 @@ OAuth 동의 화면에는 `openid`, `calendar.app.created`, `calendar.calendarli
 - 같은 Google Cloud 프로젝트에서 Google Drive API와 OAuth 범위 `https://www.googleapis.com/auth/drive.file`을 설정합니다. 달북이는 로그인한 계정과 연결한 Drive 계정이 일치하는지 확인합니다.
 - 기존 Drive 폴더를 고르는 기능은 Google Picker API가 필요합니다. Static Site에 HTTP 리퍼러 및 Google Picker API 제한을 적용한 브라우저 키 `NEXT_PUBLIC_GOOGLE_PICKER_API_KEY`와 Cloud 프로젝트 번호 `NEXT_PUBLIC_GOOGLE_CLOUD_PROJECT_NUMBER`를 설정합니다.
 - “구글 문서로 회의 안건 작성해줘”처럼 요청하면 채팅에서 제목·본문과 저장 위치를 확인합니다. 폴더를 고르지 않으면 내 드라이브 최상위에 저장합니다. 새 문서 생성 경로는 Drive의 Google Docs 형식 변환을 사용합니다.
+- 기존 문서를 고치려면 같은 Cloud 프로젝트의 Google Docs API도 활성화합니다. “구글 문서 수정해줘”라고 요청한 뒤 Picker로 문서와 첫 탭의 일반 텍스트 문단을 고릅니다. 선택한 문단의 AI 전송과 수정안 반영은 별도로 확인합니다.
 
 기본 요청 한도는 한국 시간 기준 계정당 하루 3회, 서비스 전체 하루 30회, 월 300회입니다. `DALBUKI_AI_ACCOUNT_DAILY_LIMIT`, `DALBUKI_AI_SERVICE_DAILY_LIMIT`, `DALBUKI_AI_SERVICE_MONTHLY_LIMIT`로 조정합니다. PostgreSQL에서 사용 가능 횟수를 먼저 차감하며, DB가 응답하지 않거나 한도를 다 쓰면 OpenAI를 호출하지 않습니다. 공급자 쪽 잔액이나 예산이 소진돼도 자동 재시도하지 않습니다.
 
