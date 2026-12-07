@@ -10,6 +10,18 @@ import {
 const pickerKey = process.env.NEXT_PUBLIC_GOOGLE_PICKER_API_KEY;
 const projectNumber = process.env.NEXT_PUBLIC_GOOGLE_CLOUD_PROJECT_NUMBER;
 const root = '내 드라이브 최상위';
+const operationId = /^[a-f0-9-]{36}$/;
+
+function readRecovery(key: string) {
+  const operation = localStorage.getItem(key);
+  if (operation && operationId.test(operation)) return operation;
+  // Keep recovery available for requests started before persistent storage was introduced.
+  const previous = sessionStorage.getItem(key);
+  if (!previous || !operationId.test(previous)) return '';
+  localStorage.setItem(key, previous);
+  sessionStorage.removeItem(key);
+  return previous;
+}
 
 export default function GoogleDocument({ instruction, action, credential, scope, clientId, googleReady, draftDocument }: {
   instruction: string;
@@ -41,9 +53,10 @@ export default function GoogleDocument({ instruction, action, credential, scope,
 
   useEffect(() => {
     try {
-      const operation = sessionStorage.getItem(recoveryKey);
-      if (operation && /^[a-f0-9-]{36}$/.test(operation)) setPending(operation);
-    } catch { /* The first write will check that recovery storage is available. */ }
+      setPending(readRecovery(recoveryKey));
+    } catch {
+      setError('이 브라우저에서 문서 저장 결과를 보관할 수 없어요.');
+    }
   }, [recoveryKey]);
 
   function clearEdit() {
@@ -94,20 +107,25 @@ export default function GoogleDocument({ instruction, action, credential, scope,
     setSaved(id);
     setPending('');
     setPreview(false);
-    sessionStorage.removeItem(recoveryKey);
+    localStorage.removeItem(recoveryKey);
   }
 
   function saveDocument() {
     if (!driveToken || !title.trim() || !draft.trim() || pending || !preview || saved) return;
     void perform(async () => {
+      const previous = readRecovery(recoveryKey);
+      if (previous) {
+        setPending(previous);
+        return;
+      }
       const operation = crypto.randomUUID();
-      sessionStorage.setItem(recoveryKey, operation);
+      localStorage.setItem(recoveryKey, operation);
       setPending(operation);
       try {
         complete(await createGoogleDocument(driveToken, title.trim(), draft.trim(), folder, operation));
       } catch (reason) {
         if (reason instanceof DriveError && [400, 401, 403, 404, 429].includes(reason.status)) {
-          sessionStorage.removeItem(recoveryKey);
+          localStorage.removeItem(recoveryKey);
           setPending('');
           setPreview(false);
           throw reason;
@@ -195,7 +213,7 @@ export default function GoogleDocument({ instruction, action, credential, scope,
           })}>저장 결과 확인</button>
           <button type="button" className="secondary" disabled={busy} onClick={() => {
             if (!window.confirm('Drive에서 문서가 만들어지지 않았음을 확인했나요? 확인 결과를 지우면 새로 저장할 수 있어요.')) return;
-            sessionStorage.removeItem(recoveryKey);
+            localStorage.removeItem(recoveryKey);
             setPending('');
             setPreview(false);
             setError('');
