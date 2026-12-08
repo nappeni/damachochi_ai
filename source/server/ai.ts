@@ -147,12 +147,15 @@ const planningRequest = /(?:내|제|제가|내가)\s*(?:업무|할\s*일|일정|
 const casualGreeting = /^(?:안녕(?:하세요)?|(?:만나서)?반가워(?:요)?|고마워(?:요)?|잘자(?:요)?|같이놀자|오늘은여기까지)[!.?…~ㅋㅎ]*$/;
 const companionSmallTalk = /^(?:(?:달북아|달북이야|너는|넌|너|지금|요즘|오늘)){0,4}(?:뭐해(?:요)?|뭐하고있어(?:요)?|뭐하는중이야|뭐하니|잘지내(?:요)?|어떻게지내(?:요)?)[!.?…~ㅋㅎ]*$/;
 const personalState = /^(?:(?:아|나(?:는|도)?|저(?:는|도)?|지금(?:은|도)?|오늘(?:은|도)?|일단|그냥|너무|좀|조금|진짜|많이)){0,6}(?:졸려|졸리다|졸립니다|잠(?:이)?와|잠(?:이)?온다|피곤해|피곤하다|심심해|배고파|지쳤어|힘들어|기분(?:이)?좋아)(?:요)?[!.?…~ㅋㅎ]*$/;
+const causeQuestion = /(?:^|\s)왜\s+.*(?:바뀌어|변해|변하나요|생겨|생기나요|보여|보이나요|일어나|일어나나요|되는\s*거야|그런\s*거야|그런가요|졸려)(?:요)?\s*[?？.!]*$/;
+const personalQuestion = /(?:^|[\s,])(?:나|저|너|달북이)(?:는|가|도|한테|에게|의)?(?=[\s,]|$)|(?:^|[\s,])(?:내|제|네)\s/;
 
 function searchMode(message: string, history: Turn[]) {
   if (/(?:출처|근거|뉴스|최신\s*정보).{0,24}(?:알려|찾아|보여|요약|정리|있어|뭐야)|(?:검색|조사)\s*(?:해\s*(?:줘|주세요|줄래)|부탁)|원인(?:이|을)\s*(?:뭐|알려)|원리를\s*알려/.test(message)) return 'required';
   const compact = message.replace(/[\s,]/g, '');
   if (casualGreeting.test(compact) || companionSmallTalk.test(compact) || personalState.test(compact)) return 'none';
   if (planningRequest.test(message)) return 'none';
+  if (causeQuestion.test(message) && !personalQuestion.test(message)) return 'required';
   const previous = history.findLast(turn => turn.role === 'user')?.content ?? '';
   if (/^(?:가능해(?:요)?|돼(?:요)?|해\s*줘|그렇게\s*해\s*줘)[!.?\s]*$/.test(message) &&
     planningRequest.test(previous)) return 'none';
